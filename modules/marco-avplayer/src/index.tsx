@@ -37,6 +37,7 @@ export type MarcoAVPlayerRef = {
 
 export type MarcoAVPlayerProps = ViewProps & {
   source?: string | null;
+  headers?: Record<string, string>;
   onStatusChange?: (
     event: NativeSyntheticEvent<MarcoAVPlayerStatus>
   ) => void;

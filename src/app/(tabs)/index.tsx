@@ -1,173 +1,582 @@
-import { useRouter } from 'expo-router';
+import React, { useState, useRef, useEffect } from 'react';
 import {
-  ScrollView,
-  StyleSheet,
-  Text,
-  Pressable,
   View,
+  Text,
+  StyleSheet,
+  Image,
+  ScrollView,
+  StatusBar,
+  Dimensions,
+  NativeSyntheticEvent,
+  NativeScrollEvent,
+  ActivityIndicator,
+  Animated,
+  Pressable
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { LinearGradient } from 'expo-linear-gradient';
+import { Ionicons } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
 
-const C = {
-  bg: '#090B10',
-  panel: '#141923',
-  panel2: '#1B2330',
-  text: '#F5F7FA',
-  muted: '#8E98A8',
-  accent: '#E7B66B',
-  line: '#252D39',
-};
+import {
+  loadMovieCatalogBySource,
+  type MovieSourceSection,
+} from '@/services/movie-data';
+import {
+  getContinueWatching,
+  type WatchHistoryRecord,
+} from '@/services/database';
+import { listMovieSourceRuntimeInfo } from '@/services/source-library';
+import type { MovieItem } from '@/types/source-adapter';
 
-const categories = ['电影', '电视剧', '动漫', '综艺'];
+const { width, height } = Dimensions.get('window');
+const HEADER_MAX_HEIGHT = height * 0.65;
 
-const picks = [
-  { title: '光影之间', subtitle: '精选推荐 · 示例内容', mark: '影', color: '#574B68' },
-  { title: '深海来信', subtitle: '科幻冒险 · 示例内容', mark: '海', color: '#24536B' },
-  { title: '漫长旅途', subtitle: '剧情片 · 示例内容', mark: '旅', color: '#76513F' },
+const BG_COLORS = [
+  ['#7B8B9E', '#4B5E75', '#1C2838'],
+  ['#6B7280', '#374151', '#111827'],
+  ['#D4A373', '#B97A56', '#5C3A21'],
+  ['#3F4E6B', '#1E2A45', '#0B121E'],
+  ['#8B6B7B', '#5C3E4E', '#2A1923'],
 ];
 
-function PosterCard({
-  item,
-  onPress,
-}: {
-  item: (typeof picks)[number];
-  onPress: () => void;
-}) {
-  return (
-    <Pressable style={styles.posterCard} onPress={onPress}>
-      <View style={[styles.posterArt, { backgroundColor: item.color }]}>
-        <Text style={styles.posterMark}>{item.mark}</Text>
-        <View style={styles.posterShade} />
-        <Text style={styles.posterTag}>MARCO PICK</Text>
-      </View>
-      <Text style={styles.posterTitle}>{item.title}</Text>
-      <Text style={styles.posterSubtitle}>{item.subtitle}</Text>
-    </Pressable>
-  );
-}
 
 export default function HomeScreen() {
   const router = useRouter();
 
-  const openPlayer = () => router.push('/player');
+  const [activeIndex, setActiveIndex] = useState(0);
+  const scrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const [scrollY] = useState(() => new Animated.Value(0));
+
+  const [catalogSections, setCatalogSections] = useState<MovieSourceSection[]>([]);
+  const [watchHistory, setWatchHistory] = useState<WatchHistoryRecord[]>([]);
+  const [sourceNames, setSourceNames] = useState<Record<number, string>>({});
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadHomeData() {
+      try {
+        const [sections, history, sourceEntries] = await Promise.all([
+          loadMovieCatalogBySource(),
+          getContinueWatching(30),
+          listMovieSourceRuntimeInfo(),
+        ]);
+
+        if (!active) {
+          return;
+        }
+
+        const names: Record<number, string> = {};
+
+        for (const entry of sourceEntries) {
+          names[entry.source.id] = entry.source.name;
+        }
+
+        setCatalogSections(sections);
+        setWatchHistory(history);
+        setSourceNames(names);
+        setActiveIndex(0);
+      } catch (error) {
+        console.error('首页影视源加载失败：', error);
+      } finally {
+        if (active) {
+          setLoading(false);
+        }
+      }
+    }
+
+    void loadHomeData();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // 首页主视觉使用第一个有影片数据的影视源
+  const visibleSections = catalogSections.filter(
+    (section) => section.items.length > 0,
+  );
+
+  const firstSource = visibleSections[0];
+  const bannerMovies = firstSource?.items.slice(0, 5) ?? [];
+  const currentMovie = bannerMovies[activeIndex];
+
+  // 其他影视源各自展示独立横向列表
+  const otherSources = visibleSections.slice(1);
+
+  const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const contentOffsetX = event.nativeEvent.contentOffset.x;
+    const currentIndex = Math.round(contentOffsetX / width);
+
+    if (
+      currentIndex !== activeIndex
+      && currentIndex >= 0
+      && currentIndex < bannerMovies.length
+    ) {
+      setActiveIndex(currentIndex);
+    }
+  };
+
+  const goToDetail = (movie: MovieItem) => {
+    router.push({
+      pathname: '/detail',
+      params: {
+        sourceId: String(movie.sourceId),
+        movieId: movie.id,
+      },
+    });
+  };
+
+  const continueWatching = (record: WatchHistoryRecord) => {
+    router.push({
+      pathname: '/detail',
+      params: {
+        sourceId: String(record.source_id),
+        movieId: record.movie_id,
+        episodeId: record.episode_id,
+        episodeName: record.episode_name,
+        lineId: record.line_id || '',
+        resumePosition: String(record.current_time),
+      },
+    });
+  };
+
+  const headerScale = scrollY.interpolate({
+    inputRange: [-200, 0],
+    outputRange: [1.8, 1],
+    extrapolateRight: 'clamp',
+  });
+
+  const headerTranslateY = scrollY.interpolate({
+    inputRange: [-200, 0],
+    outputRange: [-80, 0],
+    extrapolateRight: 'clamp',
+  });
+
+  const currentBgColors = BG_COLORS[activeIndex % BG_COLORS.length];
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        <View style={styles.topBar}>
-          <View>
-            <Text style={styles.brand}>MARCO<Text style={styles.brandDot}>.</Text></Text>
-            <Text style={styles.brandSub}>MOVIE COLLECTION</Text>
-          </View>
-          <Pressable style={styles.searchButton} onPress={() => router.push('/search')}>
-            <Text style={styles.searchIcon}>⌕</Text>
-          </Pressable>
-        </View>
+    <View style={styles.container}>
+      <StatusBar barStyle="light-content" />
 
-        <View style={styles.welcome}>
-          <Text style={styles.eyebrow}>YOUR CINEMA, YOUR WAY</Text>
-          <Text style={styles.heading}>发现下一部</Text>
-          <Text style={styles.heading}>值得观看的作品。</Text>
-          <Text style={styles.description}>为每一次打开，留一点期待。</Text>
-        </View>
+      <LinearGradient
+        colors={currentBgColors as [string, string, string]}
+        style={StyleSheet.absoluteFill}
+      />
 
-        <Pressable style={styles.feature} onPress={openPlayer}>
-          <View style={styles.featureTop}>
-            <Text style={styles.featureBadge}>本周推荐</Text>
-            <Text style={styles.featureIndex}>01 / FEATURED</Text>
-          </View>
-          <View style={styles.featureArtwork}>
-            <Text style={styles.featureSymbol}>M</Text>
-            <View style={styles.featureCircle} />
-          </View>
-          <View style={styles.featureBottom}>
-            <View>
-              <Text style={styles.featureTitle}>开启你的观影之旅</Text>
-              <Text style={styles.featureSub}>点击进入播放器测试页面</Text>
-            </View>
-            <View style={styles.playButton}>
-              <Text style={styles.playTriangle}>▶</Text>
-            </View>
-          </View>
+      <View style={styles.topBar}>
+        <Pressable
+          style={({ pressed }) => [
+            styles.searchBtn,
+            pressed && { opacity: 0.7 },
+          ]}
+          onPress={() => router.push('/search')}
+        >
+          <Ionicons name="search" size={24} color="#fff" />
         </Pressable>
+      </View>
 
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>快速浏览</Text>
-          <Text style={styles.sectionHint}>EXPLORE</Text>
-        </View>
-        <View style={styles.categoryRow}>
-          {categories.map((item, index) => (
-            <Pressable
-              key={item}
-              style={styles.categoryPill}
-              onPress={() => router.push('/explore')}
+      <Animated.ScrollView
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ paddingBottom: 120 }}
+        onScroll={Animated.event(
+          [{ nativeEvent: { contentOffset: { y: scrollY } } }],
+          { useNativeDriver: true },
+        )}
+        scrollEventThrottle={16}
+      >
+        {/* 顶部海报区 */}
+        <Animated.View
+          style={[
+            styles.headerContainer,
+            {
+              transform: [
+                { scale: headerScale },
+                { translateY: headerTranslateY },
+              ],
+            },
+          ]}
+        >
+          {loading ? (
+            <View
+              style={{
+                flex: 1,
+                justifyContent: 'center',
+                alignItems: 'center',
+              }}
             >
-              <Text style={styles.categoryEmoji}>{['▣', '▤', '✦', '◈'][index]}</Text>
-              <Text style={styles.categoryText}>{item}</Text>
-            </Pressable>
-          ))}
-        </View>
+              <ActivityIndicator size="large" color="#fff" />
+            </View>
+          ) : (
+            <>
+              <ScrollView
+                horizontal
+                pagingEnabled
+                showsHorizontalScrollIndicator={false}
+                onScroll={handleScroll}
+                scrollEventThrottle={16}
+                ref={scrollRef}
+                style={StyleSheet.absoluteFill}
+              >
+                {bannerMovies.map((movie) => (
+                  <View
+                    key={`${movie.sourceId}:${movie.id}`}
+                    style={styles.bannerItem}
+                  >
+                    <Image
+                      source={
+                        movie.posterUrl
+                          ? { uri: movie.posterUrl }
+                          : undefined
+                      }
+                      style={styles.bannerImage}
+                      resizeMode="cover"
+                    />
+                  </View>
+                ))}
+              </ScrollView>
 
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>为你精选</Text>
-          <Text style={styles.sectionHint}>EDITOR&apos;S PICKS</Text>
-        </View>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.posterRow}>
-          {picks.map((item) => (
-            <PosterCard key={item.title} item={item} onPress={openPlayer} />
-          ))}
-        </ScrollView>
+              <LinearGradient
+                colors={[
+                  'rgba(0,0,0,0.5)',
+                  'transparent',
+                  'rgba(0,0,0,0.85)',
+                ]}
+                style={StyleSheet.absoluteFill}
+                pointerEvents="none"
+              />
 
-        <View style={styles.note}>
-          <Text style={styles.noteTitle}>内容正在准备中</Text>
-          <Text style={styles.noteText}>当前展示的是界面示例。完成影视源配置后，这里将显示实际影视数据。</Text>
+              <View style={styles.infoOverlay} pointerEvents="none">
+                <Text
+                  style={styles.title}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                >
+                  {currentMovie?.title || '暂无影片'}
+                </Text>
+
+                <Text style={styles.metaText}>
+                  影视源 · {firstSource?.source.name || '暂无可用影视源'}
+                </Text>
+
+                <Text style={styles.descText} numberOfLines={3}>
+                  {currentMovie?.remarks || '暂无影片简介'}
+                </Text>
+
+                <Text style={styles.rating}>
+                  年份 · {currentMovie?.year || '未知'}
+                </Text>
+
+                <View style={styles.pagination}>
+                  {bannerMovies.map((movie, index) => (
+                    <View
+                      key={`${movie.sourceId}:${movie.id}`}
+                      style={[
+                        styles.dot,
+                        activeIndex === index && styles.activeDot,
+                      ]}
+                    />
+                  ))}
+                </View>
+              </View>
+            </>
+          )}
+        </Animated.View>
+
+        {/* 下方内容区 */}
+        <View style={styles.bottomWrapper}>
+          <View style={styles.contentContainer}>
+            {/* 继续观看：横向列表 */}
+            {watchHistory.length > 0 && (
+              <>
+                <View style={styles.sectionHeader}>
+                  <Text style={styles.sectionTitle}>继续观看</Text>
+                  <Ionicons name="chevron-forward" size={20} color="#fff" />
+                </View>
+
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={styles.movieListHorizontal}
+                  nestedScrollEnabled={true}
+                  directionalLockEnabled={true}
+                >
+                  {watchHistory.map((record) => {
+                    const percentage = record.duration > 0
+                      ? Math.min(
+                          100,
+                          Math.floor(
+                            (record.current_time / record.duration) * 100,
+                          ),
+                        )
+                      : 0;
+
+                    return (
+                      <Pressable
+                        key={`${record.source_id}:${record.movie_id}:${record.episode_id}`}
+                        style={({ pressed }) => [
+                          styles.movieCard,
+                          pressed && {
+                            opacity: 0.7,
+                            transform: [{ scale: 0.96 }],
+                          },
+                        ]}
+                        onPress={() => continueWatching(record)}
+                      >
+                        <Image
+                          source={
+                            record.poster_url
+                              ? { uri: record.poster_url }
+                              : undefined
+                          }
+                          style={[
+                            styles.moviePoster,
+                            { backgroundColor: '#333' },
+                          ]}
+                        />
+
+                        <Text style={styles.movieTitle} numberOfLines={1}>
+                          {record.movie_title}
+                        </Text>
+
+                        <Text style={styles.movieYear} numberOfLines={1}>
+                          {sourceNames[record.source_id] || '影视源'}
+                          {' · '}
+                          {record.episode_name}
+                          {' · '}
+                          {percentage}%
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </>
+            )}
+
+            {/* 第一个影视源：保留原有横向卡片和三列网格 */}
+            {firstSource && (
+              <>
+                <View style={styles.sectionHeader}>
+                  <Text style={styles.sectionTitle}>正在热映</Text>
+                  <Ionicons name="chevron-forward" size={20} color="#fff" />
+                </View>
+
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={styles.movieListHorizontal}
+                  nestedScrollEnabled={true}
+                  directionalLockEnabled={true}
+                >
+                  {firstSource.items.slice(0, 4).map((movie) => (
+                    <Pressable
+                      key={`${movie.sourceId}:${movie.id}`}
+                      style={({ pressed }) => [
+                        styles.movieCard,
+                        pressed && {
+                          opacity: 0.7,
+                          transform: [{ scale: 0.96 }],
+                        },
+                      ]}
+                      onPress={() => goToDetail(movie)}
+                    >
+                      <Image
+                        source={
+                          movie.posterUrl
+                            ? { uri: movie.posterUrl }
+                            : undefined
+                        }
+                        style={[
+                          styles.moviePoster,
+                          { backgroundColor: '#333' },
+                        ]}
+                      />
+                      <Text style={styles.movieTitle} numberOfLines={1}>
+                        {movie.title}
+                      </Text>
+                      <Text style={styles.movieYear}>
+                        {movie.year || '未知'}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+
+                <View style={styles.sectionHeader}>
+                  <Text style={styles.sectionTitle}>热门推荐</Text>
+                </View>
+
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={styles.movieListHorizontal}
+                  nestedScrollEnabled={true}
+                  directionalLockEnabled={true}
+                >
+                  {firstSource.items.slice(0, 20).map((movie) => (
+                    <Pressable
+                      key={`${movie.sourceId}:${movie.id}`}
+                      style={({ pressed }) => [
+                        styles.movieCard,
+                        pressed && {
+                          opacity: 0.7,
+                          transform: [{ scale: 0.96 }],
+                        },
+                      ]}
+                      onPress={() => goToDetail(movie)}
+                    >
+                      <Image
+                        source={
+                          movie.posterUrl
+                            ? { uri: movie.posterUrl }
+                            : undefined
+                        }
+                        style={[
+                          styles.moviePoster,
+                          { backgroundColor: '#333' },
+                        ]}
+                      />
+                      <Text style={styles.movieTitle} numberOfLines={1}>
+                        {movie.title}
+                      </Text>
+                      <Text style={styles.movieYear}>
+                        {movie.year || '未知'}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              </>
+            )}
+
+            {/* 其他影视源：每个源独立横向列表 */}
+            {otherSources.map((section) => (
+              <View key={section.source.id}>
+                <View style={styles.sectionHeader}>
+                  <Text style={styles.sectionTitle}>
+                    {section.source.name}
+                  </Text>
+                  <Ionicons
+                    name="chevron-forward"
+                    size={20}
+                    color="#fff"
+                  />
+                </View>
+
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={styles.movieListHorizontal}
+                  nestedScrollEnabled={true}
+                  directionalLockEnabled={true}
+                >
+                  {section.items.map((movie) => (
+                    <Pressable
+                      key={`${movie.sourceId}:${movie.id}`}
+                      style={({ pressed }) => [
+                        styles.movieCard,
+                        pressed && {
+                          opacity: 0.7,
+                          transform: [{ scale: 0.96 }],
+                        },
+                      ]}
+                      onPress={() => goToDetail(movie)}
+                    >
+                      <Image
+                        source={
+                          movie.posterUrl
+                            ? { uri: movie.posterUrl }
+                            : undefined
+                        }
+                        style={[
+                          styles.moviePoster,
+                          { backgroundColor: '#333' },
+                        ]}
+                      />
+                      <Text style={styles.movieTitle} numberOfLines={1}>
+                        {movie.title}
+                      </Text>
+                      <Text style={styles.movieYear}>
+                        {movie.year || '未知'}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+              </View>
+            ))}
+          </View>
         </View>
-      </ScrollView>
-    </SafeAreaView>
+      </Animated.ScrollView>
+    </View>
   );
 }
-
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: C.bg },
-  content: { paddingHorizontal: 20, paddingBottom: 34 },
-  topBar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: 10, marginBottom: 30 },
-  brand: { color: C.text, fontSize: 25, fontWeight: '900', letterSpacing: 2 },
-  brandDot: { color: C.accent },
-  brandSub: { color: C.muted, fontSize: 9, letterSpacing: 2.5, marginTop: 2 },
-  searchButton: { width: 42, height: 42, borderRadius: 21, backgroundColor: C.panel, alignItems: 'center', justifyContent: 'center' },
-  searchIcon: { color: C.text, fontSize: 29, marginTop: -5 },
-  welcome: { marginBottom: 22 },
-  eyebrow: { color: C.accent, fontSize: 10, fontWeight: '800', letterSpacing: 2, marginBottom: 12 },
-  heading: { color: C.text, fontSize: 29, lineHeight: 37, fontWeight: '800', letterSpacing: 0.3 },
-  description: { color: C.muted, fontSize: 13, marginTop: 12 },
-  feature: { backgroundColor: '#202B39', borderRadius: 24, padding: 18, overflow: 'hidden', marginBottom: 30, minHeight: 235 },
-  featureTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', zIndex: 2 },
-  featureBadge: { color: '#161A20', backgroundColor: C.accent, paddingHorizontal: 11, paddingVertical: 6, borderRadius: 20, fontSize: 10, fontWeight: '800' },
-  featureIndex: { color: '#AEB8C6', fontSize: 9, letterSpacing: 1.5 },
-  featureArtwork: { height: 105, justifyContent: 'center', alignItems: 'center' },
-  featureSymbol: { color: 'rgba(231,182,107,0.24)', fontSize: 116, fontWeight: '900', position: 'absolute', right: 20, top: -17 },
-  featureCircle: { width: 82, height: 82, borderWidth: 1, borderColor: 'rgba(231,182,107,0.5)', borderRadius: 41, alignSelf: 'flex-start', marginLeft: 28 },
-  featureBottom: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  featureTitle: { color: C.text, fontSize: 18, fontWeight: '800' },
-  featureSub: { color: '#AAB4C2', fontSize: 11, marginTop: 6 },
-  playButton: { width: 42, height: 42, borderRadius: 21, backgroundColor: C.accent, justifyContent: 'center', alignItems: 'center' },
-  playTriangle: { color: '#17191D', fontSize: 14, marginLeft: 3 },
-  sectionHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 15 },
-  sectionTitle: { color: C.text, fontSize: 19, fontWeight: '800' },
-  sectionHint: { color: C.muted, fontSize: 9, letterSpacing: 1.4 },
-  categoryRow: { flexDirection: 'row', gap: 9, marginBottom: 30 },
-  categoryPill: { flex: 1, backgroundColor: C.panel, borderRadius: 14, paddingVertical: 14, alignItems: 'center', gap: 7 },
-  categoryEmoji: { color: C.accent, fontSize: 18 },
-  categoryText: { color: C.text, fontSize: 11, fontWeight: '600' },
-  posterRow: { gap: 13, paddingBottom: 8 },
-  posterCard: { width: 142 },
-  posterArt: { height: 174, borderRadius: 16, justifyContent: 'center', alignItems: 'center', overflow: 'hidden' },
-  posterMark: { color: 'rgba(255,255,255,0.82)', fontSize: 74, fontWeight: '900' },
-  posterShade: { position: 'absolute', bottom: 0, left: 0, right: 0, height: 42, backgroundColor: 'rgba(0,0,0,0.2)' },
-  posterTag: { position: 'absolute', left: 10, bottom: 10, color: '#FFFFFF', fontSize: 8, letterSpacing: 1.4 },
-  posterTitle: { color: C.text, fontSize: 14, fontWeight: '700', marginTop: 10 },
-  posterSubtitle: { color: C.muted, fontSize: 10, marginTop: 4 },
-  note: { borderTopWidth: 1, borderTopColor: C.line, marginTop: 24, paddingTop: 18 },
-  noteTitle: { color: C.text, fontSize: 13, fontWeight: '700' },
-  noteText: { color: C.muted, fontSize: 11, lineHeight: 18, marginTop: 6 },
+  container: { flex: 1, backgroundColor: '#000' },
+  topBar: { position: 'absolute', top: 60, right: 20, zIndex: 10 },
+  searchBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.15)', justifyContent: 'center', alignItems: 'center', borderWidth: 1, borderColor: 'rgba(255,255,255,0.2)' },
+
+  headerContainer: {
+    height: HEADER_MAX_HEIGHT,
+    width: width,
+    position: 'relative',
+    overflow: 'hidden',
+    backgroundColor: 'transparent', // 让底部的动态颜色透过来
+  },
+  bannerItem: { width: width, height: HEADER_MAX_HEIGHT },
+  bannerImage: { width: '100%', height: '100%' },
+
+  // === 关键修改：文字靠底部对齐 ===
+  infoOverlay: {
+    position: 'absolute',
+    top: 0, left: 0, right: 0, bottom: 0,
+    justifyContent: 'flex-end', // 底部对齐
+    alignItems: 'center',
+    paddingHorizontal: 30,
+    paddingBottom: 40, // 距离屏幕底部的距离，留出空间给圆点
+  },
+  title: { fontSize: 56, color: '#fff', fontWeight: '300', fontStyle: 'italic', marginBottom: 15, letterSpacing: 4, textShadowColor: 'rgba(0, 0, 0, 0.5)', textShadowOffset: { width: 1, height: 1 }, textShadowRadius: 10 },
+  metaText: { color: '#E2E8F0', fontSize: 15, marginBottom: 12, fontWeight: '500' },
+  descText: { color: '#CBD5E1', fontSize: 14, lineHeight: 22, textAlign: 'center', marginBottom: 15 },
+  rating: { color: '#94A3B8', fontSize: 13, marginBottom: 20, fontWeight: 'bold' },
+
+  // 分页圆点跟着文字一起排布
+  pagination: { flexDirection: 'row', justifyContent: 'center', marginTop: 10 },
+  dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.3)', marginHorizontal: 4 },
+  activeDot: { backgroundColor: '#fff', width: 6, height: 6, borderRadius: 3 },
+
+  // 下半部分卡片区：改用半透明黑，透出底层的动态背景色
+  bottomWrapper: {
+    marginTop: -30,
+    borderTopLeftRadius: 30,
+    borderTopRightRadius: 30,
+    overflow: 'hidden',
+  },
+  contentContainer: {
+    paddingTop: 20,
+    borderTopLeftRadius: 30,
+    borderTopRightRadius: 30,
+    backgroundColor: 'rgba(0, 0, 0, 0.2)', // 叠加一点深色
+  },
+
+  sectionHeader: { flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 15,
+    borderTopLeftRadius: 30,
+    borderTopRightRadius: 30,
+    paddingHorizontal: 20,
+    marginTop: 10
+  },
+  sectionTitle: { color: '#fff', fontSize: 22, fontWeight: 'bold' },
+
+  movieListHorizontal: { paddingLeft: 20, marginBottom: 30 },
+  movieCard: { width: 140, marginRight: 15 },
+  moviePoster: { width: 140, height: 210, borderRadius: 16, marginBottom: 10, resizeMode: 'cover' },
+  movieTitle: { color: '#fff', fontSize: 15, fontWeight: '500', marginBottom: 4 },
+  movieYear: { color: '#94A3B8', fontSize: 13 },
+
+  movieGrid: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 20, justifyContent: 'space-between' },
+  gridCard: { width: (width - 55) / 3, marginBottom: 20 },
+  gridPoster: { width: '100%', aspectRatio: 2 / 3, borderRadius: 12, marginBottom: 8 },
+  gridTitle: { color: '#fff', fontSize: 13, fontWeight: '500', marginBottom: 2 },
+  gridYear: { color: '#94A3B8', fontSize: 12 },
 });

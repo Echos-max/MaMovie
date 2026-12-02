@@ -1,21 +1,19 @@
-
-import { useContext, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
-  Button,
-  ScrollView,
+  ActivityIndicator,
+  Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
-  type HostInstance,
-  useWindowDimensions,
 } from 'react-native';
-import {
-  SafeAreaView,
-  useSafeAreaInsets,
-} from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { BlurView } from 'expo-blur';
+import { LinearGradient } from 'expo-linear-gradient';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { StatusBar } from 'expo-status-bar';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+
+import { saveWatchProgress } from '@/services/database';
 
 import {
   MarcoAVPlayerView,
@@ -23,402 +21,597 @@ import {
   type MarcoAVPlayerBuffering,
 } from 'marco-avplayer';
 
-import { TabBarVisibilityContext } from '@/components/app-tabs';
+function parseRouteHeaders(
+    value: string | string[] | undefined,
+): Record<string, string> {
+  const raw = Array.isArray(value) ? value[0] : value;
 
-const SAMPLE_VIDEO =
-    'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4';
+  if (!raw?.trim()) {
+    return {};
+  }
 
-export default function HomeScreen() {
-  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  try {
+    const parsed: unknown = JSON.parse(raw);
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+
+    return Object.fromEntries(
+        Object.entries(parsed).filter(
+            (entry): entry is [string, string] =>
+                typeof entry[1] === 'string',
+        ),
+    );
+  } catch {
+    return {};
+  }
+}
+
+function getRouteString(value: string | string[] | undefined): string {
+  return (Array.isArray(value) ? value[0] : value)?.trim() ?? '';
+}
+
+function formatTime(value: number): string {
+  if (!Number.isFinite(value) || value < 0) {
+    return '00:00';
+  }
+
+  const total = Math.floor(value);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+const PLAYBACK_RATES = [1, 1.25, 1.5, 2, 0.5, 0.75];
+
+function GlassSurface({ radius = 22 }: { radius?: number }) {
+  return (
+    <>
+      <BlurView
+        intensity={48}
+        tint="dark"
+        style={[StyleSheet.absoluteFill, { borderRadius: radius }]}
+        pointerEvents="none"
+      />
+      <LinearGradient
+        colors={[
+          'rgba(255,255,255,0.24)',
+          'rgba(255,255,255,0.08)',
+          'rgba(255,255,255,0.02)',
+        ]}
+        locations={[0, 0.48, 1]}
+        start={{ x: 0.1, y: 0 }}
+        end={{ x: 0.9, y: 1 }}
+        style={[StyleSheet.absoluteFill, { borderRadius: radius }]}
+        pointerEvents="none"
+      />
+    </>
+  );
+}
+
+export default function PlayerScreen() {
+  const router = useRouter();
   const insets = useSafeAreaInsets();
 
-  const [rootSize, setRootSize] = useState({
-    width: 0,
-    height: 0,
-  });
-  const { setIsHidden } = useContext(TabBarVisibilityContext);
+  const {
+    url: routeUrl,
+    headers: routeHeaders,
+    sourceId: routeSourceId,
+    movieId: routeMovieId,
+    movieTitle: routeMovieTitle,
+    posterUrl: routePosterUrl,
+    year: routeYear,
+    episodeId: routeEpisodeId,
+    episodeName: routeEpisodeName,
+    lineId: routeLineId,
+    lineName: routeLineName,
+    resumePosition: routeResumePosition,
+  } = useLocalSearchParams<{
+    url?: string | string[];
+    headers?: string | string[];
+    sourceId?: string | string[];
+    movieId?: string | string[];
+    movieTitle?: string | string[];
+    posterUrl?: string | string[];
+    year?: string | string[];
+    episodeId?: string | string[];
+    episodeName?: string | string[];
+    lineId?: string | string[];
+    lineName?: string | string[];
+    resumePosition?: string | string[];
+  }>();
+
+  const videoUrl = getRouteString(routeUrl);
+  const headers = parseRouteHeaders(routeHeaders);
+
+  const sourceId = Number(getRouteString(routeSourceId));
+  const movieId = getRouteString(routeMovieId);
+  const movieTitle = getRouteString(routeMovieTitle);
+  const posterUrl = getRouteString(routePosterUrl);
+  const year = getRouteString(routeYear);
+  const episodeId = getRouteString(routeEpisodeId);
+  const episodeName = getRouteString(routeEpisodeName);
+  const lineId = getRouteString(routeLineId);
+  const lineName = getRouteString(routeLineName);
+  const parsedResumePosition = Number(getRouteString(routeResumePosition));
+  const resumePosition = Number.isFinite(parsedResumePosition)
+    ? Math.max(0, parsedResumePosition)
+    : 0;
 
   const playerRef = useRef<MarcoAVPlayerRef>(null);
-  const rootRef = useRef<HostInstance | null>(null);
-  const videoPlaceholderRef = useRef<HostInstance | null>(null);
+  const autoPlayRequested = useRef(false);
 
-  const [playerFrame, setPlayerFrame] = useState({
-    x: 0,
-    y: 0,
-    width: 0,
-    height: 220,
-  });  const [videoUrl, setVideoUrl] = useState(SAMPLE_VIDEO);
-  const [appliedSource, setAppliedSource] = useState<string | null>(
-      SAMPLE_VIDEO
-  );
-  const [playbackStatus, setPlaybackStatus] = useState('等待播放器状态');
-  const [playbackError, setPlaybackError] = useState('');
+  const [playerStatus, setPlayerStatus] = useState('loading');
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [seekableStart, setSeekableStart] = useState(0);
   const [seekableEnd, setSeekableEnd] = useState(0);
-  const [seekInput, setSeekInput] = useState('60');
-
-  const isSeekReady =
-      (Number.isFinite(duration) && duration > 0) ||
-      (
-          Number.isFinite(seekableStart) &&
-          Number.isFinite(seekableEnd) &&
-          seekableEnd > seekableStart
-      );
+  const [isLive, setIsLive] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
+  const [playbackError, setPlaybackError] = useState('');
+  const [controlsVisible, setControlsVisible] = useState(true);
 
   const [bufferingState, setBufferingState] =
       useState<MarcoAVPlayerBuffering>({
-        isBuffering: false,
+        isBuffering: true,
         isPlaybackLikelyToKeepUp: false,
         isPlaybackBufferEmpty: false,
         isPlaybackBufferFull: false,
       });
 
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const currentTimeRef = useRef(0);
+  const durationRef = useRef(0);
+  const isLiveRef = useRef(false);
+  const lastSavedPositionRef = useRef(-10);
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const lastQueuedPositionRef = useRef(-10);
+  const resumeAppliedRef = useRef(resumePosition <= 0);
+  const saveProgressOnUnmountRef = useRef<(() => Promise<void>) | null>(null);
 
-  function measurePlayerFrame() {
-    rootRef.current?.measureInWindow((rootX, rootY) => {
-      videoPlaceholderRef.current?.measureInWindow(
-          (x, y, width, height) => {
-            setPlayerFrame({
-              x: x - rootX,
-              y: y - rootY,
-              width,
-              height,
-            });
-          }
-      );
-    });
-  }
-
-  useEffect(() => {
-    return () => {
-      setIsHidden(false);
-      void ScreenOrientation.unlockAsync().catch(() => undefined);
-    };
-  }, [setIsHidden]);
-
-  async function toggleFullscreen() {
-    try {
-      if (isFullscreen) {
-        await ScreenOrientation.lockAsync(
-            ScreenOrientation.OrientationLock.PORTRAIT_UP
-        );
-        setIsFullscreen(false);
-        setIsHidden(false);
-      } else {
-        await ScreenOrientation.lockAsync(
-            ScreenOrientation.OrientationLock.LANDSCAPE
-        );
-        setIsFullscreen(true);
-        setIsHidden(true);
-      }
-    } catch (error) {
-      setPlaybackError(`切换全屏失败：${String(error)}`);
-    }
-  }
-
-  function loadVideo() {
-    setPlaybackError('');
-    setPlaybackStatus('正在加载视频');
-    setCurrentTime(0);
-    setDuration(0);
-    setSeekableStart(0);
-    setSeekableEnd(0);
-
-    setBufferingState({
-      isBuffering: false,
-      isPlaybackLikelyToKeepUp: false,
-      isPlaybackBufferEmpty: false,
-      isPlaybackBufferFull: false,
-    });
-
-    setPlaybackRate(1);
-    setAppliedSource(videoUrl.trim() || null);
-  }
-
-  async function playVideo() {
-    try {
-      setPlaybackError('');
-      await playerRef.current?.play();
-    } catch (error) {
-      setPlaybackError(String(error));
-    }
-  }
-
-  async function pauseVideo() {
-    try {
-      await playerRef.current?.pause();
-    } catch (error) {
-      setPlaybackError(String(error));
-    }
-  }
-
-  async function stopVideo() {
-    try {
-      await playerRef.current?.stop();
-    } catch (error) {
-      setPlaybackError(String(error));
-    }
-  }
-
-  async function seekVideo() {
-    const seconds = Number(seekInput);
-
-    if (!Number.isFinite(seconds) || seconds < 0) {
-      setPlaybackError('请输入有效的非负秒数');
+  async function persistProgress(force = false): Promise<void> {
+    if (
+      !Number.isInteger(sourceId)
+      || sourceId <= 0
+      || !movieId
+      || !movieTitle
+      || !episodeId
+      || !episodeName
+      || isLiveRef.current
+      || !resumeAppliedRef.current
+      || durationRef.current <= 0
+    ) {
       return;
     }
 
-    let lowerBound = 0;
-    let upperBound = 0;
+    const position = Math.max(0, currentTimeRef.current);
+    const totalDuration = Math.max(0, durationRef.current);
 
-    if (Number.isFinite(duration) && duration > 0) {
-      lowerBound = 0;
-      upperBound = duration;
-    } else if (
-        Number.isFinite(seekableStart) &&
-        Number.isFinite(seekableEnd) &&
-        seekableEnd > seekableStart
+    if (
+      !force
+      && Math.abs(position - lastQueuedPositionRef.current) < 10
     ) {
-      lowerBound = seekableStart;
-      upperBound = seekableEnd;
+      return;
+    }
+
+    const progress = {
+      sourceId,
+      movieId,
+      movieTitle,
+      posterUrl: posterUrl || null,
+      year: year || null,
+      episodeId,
+      episodeName,
+      lineId: lineId || null,
+      lineName: lineName || null,
+      currentTime: position,
+      duration: totalDuration,
+    };
+
+    lastQueuedPositionRef.current = position;
+
+    const saveTask = saveQueueRef.current
+      .catch(() => undefined)
+      .then(async () => {
+        await saveWatchProgress(progress);
+        lastSavedPositionRef.current = position;
+      });
+
+    saveQueueRef.current = saveTask;
+
+    try {
+      await saveTask;
+    } catch (error) {
+      if (lastQueuedPositionRef.current === position) {
+        lastQueuedPositionRef.current = lastSavedPositionRef.current;
+      }
+
+      console.warn('保存观看进度失败：', error);
+    }
+  }
+  useEffect(() => {
+    let mounted = true;
+    saveProgressOnUnmountRef.current = () => persistProgress(true);
+
+    void ScreenOrientation.lockAsync(
+        ScreenOrientation.OrientationLock.LANDSCAPE,
+    ).catch((error: unknown) => {
+      if (mounted) {
+        setPlaybackError(`无法切换横屏：${String(error)}`);
+      }
+    });
+
+    return () => {
+      mounted = false;
+
+      void saveProgressOnUnmountRef.current?.();
+
+      void ScreenOrientation.lockAsync(
+          ScreenOrientation.OrientationLock.PORTRAIT_UP,
+      ).catch(() => undefined);
+    };
+    // 当前播放器实例的路由元数据在挂载期间保持不变。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function handleBack() {
+    await persistProgress(true);
+
+    void ScreenOrientation.lockAsync(
+        ScreenOrientation.OrientationLock.PORTRAIT_UP,
+    ).catch(() => undefined);
+
+    if (router.canDismiss()) {
+      router.dismiss();
+      return;
+    }
+
+    router.replace('/(tabs)');
+  }
+  async function startPlayback() {
+    try {
+      setPlaybackError('');
+      await playerRef.current?.play();
+      setIsPlaying(true);
+    } catch (error) {
+      setIsPlaying(false);
+      setPlaybackError(String(error));
+    }
+  }
+
+  async function pausePlayback() {
+    try {
+      await playerRef.current?.pause();
+      setIsPlaying(false);
+    } catch (error) {
+      setPlaybackError(String(error));
+    }
+  }
+
+  async function togglePlayback() {
+    if (isPlaying) {
+      await pausePlayback();
     } else {
-      setPlaybackError('视频时间轴尚未准备好，请稍后再试');
+      await startPlayback();
+    }
+  }
+
+  async function seekBy(offset: number) {
+    const lowerBound = isLive ? seekableStart : 0;
+    const upperBound = duration > 0 ? duration : seekableEnd;
+
+    if (!Number.isFinite(upperBound) || upperBound <= lowerBound) {
       return;
     }
 
     const target = Math.min(
-        Math.max(seconds, lowerBound),
-        upperBound
+        upperBound,
+        Math.max(lowerBound, currentTime + offset),
     );
 
     try {
-      setPlaybackError('');
       await playerRef.current?.seekTo(target);
     } catch (error) {
       setPlaybackError(String(error));
     }
   }
 
-  async function changePlaybackRate(rate: number) {
+  async function changePlaybackRate() {
+    const currentIndex = PLAYBACK_RATES.indexOf(playbackRate);
+    const nextRate =
+        PLAYBACK_RATES[(currentIndex + 1) % PLAYBACK_RATES.length];
+
     try {
-      setPlaybackError('');
-      await playerRef.current?.setPlaybackRate(rate);
-      setPlaybackRate(rate);
+      await playerRef.current?.setPlaybackRate(nextRate);
+      setPlaybackRate(nextRate);
     } catch (error) {
       setPlaybackError(String(error));
     }
   }
 
+  async function handleStatusChange(status: string) {
+    setPlayerStatus(status);
+
+    if (status === 'ready' && !autoPlayRequested.current) {
+      autoPlayRequested.current = true;
+
+      if (resumePosition > 0 && !resumeAppliedRef.current) {
+        try {
+          await playerRef.current?.seekTo(
+            durationRef.current > 0
+              ? Math.min(resumePosition, durationRef.current)
+              : resumePosition,
+          );
+        } catch (error) {
+          setPlaybackError(`恢复观看位置失败：${String(error)}`);
+        }
+      }
+
+      resumeAppliedRef.current = true;
+      void startPlayback();
+    }
+  }
+
+  const progressPercent =
+      duration > 0
+          ? Math.min(100, Math.max(0, (currentTime / duration) * 100))
+          : 0;
+
+  const hasSeekRange =
+      (duration > 0) ||
+      (Number.isFinite(seekableEnd) && seekableEnd > seekableStart);
+
+  const statusLabel = playbackError
+      ? '播放出错'
+      : isBuffering
+          ? '正在缓冲'
+          : isPlaying
+              ? '正在播放'
+              : playerStatus === 'ready'
+                  ? '已暂停'
+                  : '正在加载';
+
   return (
-      <View
-          ref={rootRef}
-          style={styles.root}
-          onLayout={({ nativeEvent }) => {
-            const { width, height } = nativeEvent.layout;
+      <View style={styles.root}>
+        <StatusBar hidden />
 
-            setRootSize((previous) => {
-              if (
-                  previous.width === width &&
-                  previous.height === height
-              ) {
-                return previous;
-              }
+        {videoUrl ? (
+            <MarcoAVPlayerView
+                ref={playerRef}
+                source={videoUrl}
+                headers={headers}
+                style={StyleSheet.absoluteFill}
+                onStatusChange={(event) => {
+                  handleStatusChange(event.nativeEvent.status);
+                }}
+                onProgress={(event) => {
+                  const progress = event.nativeEvent;
 
-              return { width, height };
-            });
-          }}
-      >
-        <StatusBar hidden={isFullscreen} />
+                  currentTimeRef.current = progress.currentTime;
+                  durationRef.current = progress.duration;
+                  isLiveRef.current = progress.isLive;
+
+                  setCurrentTime(progress.currentTime);
+                  setDuration(progress.duration);
+                  setSeekableStart(progress.seekableStart);
+                  setSeekableEnd(progress.seekableEnd);
+                  setIsLive(progress.isLive);
+
+                  if (
+                    resumeAppliedRef.current
+                    && !progress.isLive
+                    && Math.abs(
+                      progress.currentTime - lastSavedPositionRef.current
+                    ) >= 10
+                  ) {
+                    void persistProgress();
+                  }
+                }}
+                onBufferingChange={(event) => {
+                  const state = event.nativeEvent;
+                  setBufferingState(state);
+                  setIsBuffering(state.isBuffering);
+                }}
+                onPlaybackError={(event) => {
+                  setPlaybackError(event.nativeEvent.message);
+                  setIsPlaying(false);
+                }}
+            />
+        ) : null}
 
         <SafeAreaView
-            style={styles.safeArea}
-            edges={isFullscreen ? [] : ['top', 'right', 'bottom', 'left']}
+            style={styles.overlay}
+            edges={['top', 'right', 'bottom', 'left']}
+            pointerEvents="box-none" // 允许点击穿透到播放器
         >
-          <ScrollView
-              contentContainerStyle={styles.content}
-              keyboardShouldPersistTaps="handled"
-              onScroll={measurePlayerFrame}
-              scrollEventThrottle={32}
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setControlsVisible((visible) => !visible)}
+          />
+          {/* === 顶部：返回按钮 + 剧名集数 === */}
+          <View
+              style={[
+                styles.topBar,
+                {
+                  paddingTop: Math.max(insets.top, 8),
+                  paddingLeft: Math.max(insets.left, 16),
+                  paddingRight: Math.max(insets.right, 16),
+                },
+                !controlsVisible && styles.hidden,
+              ]}
+              pointerEvents="box-none"
           >
-            <Text style={styles.title}>Marco Movie</Text>
-            <Text style={styles.subtitle}>
-              Expo SDK 58 · React Native · Swift AVPlayer
-            </Text>
-
-            <View style={styles.section}>
-              <Text style={styles.sectionTitle}>播放器功能验证</Text>
-
-              <Text style={styles.label}>视频地址（HTTP / HTTPS）</Text>
-
-              <TextInput
-                  value={videoUrl}
-                  onChangeText={setVideoUrl}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  keyboardType="url"
-                  placeholder="请输入 MP4 或 M3U8 视频地址"
-                  placeholderTextColor="#888888"
-                  style={styles.input}
-              />
-
-              <View style={styles.button}>
-                <Button title="加载视频" onPress={loadVideo} />
-              </View>
-
-              <View
-                  ref={videoPlaceholderRef}
-                  style={styles.videoContainer}
-                  onLayout={measurePlayerFrame}
-              />
-
-              <View style={styles.controls}>
-                <View style={styles.controlButton}>
-                  <Button title="播放" onPress={playVideo} />
-                </View>
-                <View style={styles.controlButton}>
-                  <Button title="暂停" onPress={pauseVideo} />
-                </View>
-                <View style={styles.controlButton}>
-                  <Button title="停止" onPress={stopVideo} />
-                </View>
-                <View style={styles.controlButton}>
-                  <Button title="全屏" onPress={toggleFullscreen} />
-                </View>
-              </View>
-
-              <Text style={styles.label}>播放速度：{playbackRate}×</Text>
-
-              <View style={styles.rateRow}>
-                {[0.5, 0.75, 1, 1.25, 1.5, 2].map((rate) => (
-                    <View key={rate} style={styles.rateButton}>
-                      <Button
-                          title={`${rate}×`}
-                          onPress={() => changePlaybackRate(rate)}
-                          disabled={playbackRate === rate}
-                      />
-                    </View>
-                ))}
-              </View>
-
-              <Text style={styles.status}>
-                缓冲状态：
-                {bufferingState.isBuffering
-                    ? '正在缓冲'
-                    : bufferingState.isPlaybackLikelyToKeepUp
-                        ? '缓冲充足'
-                        : bufferingState.isPlaybackBufferEmpty
-                            ? '缓冲区为空'
-                            : '等待播放或状态更新'}
-              </Text>
-
-              <Text style={styles.status}>
-                播放状态：{playbackStatus}
-              </Text>
-
-              <Text style={styles.status}>
-                播放进度：
-                {currentTime.toFixed(1)}s / {duration > 0 ? `${duration.toFixed(1)}s` : '时长读取中'}
-              </Text>
-
-              <Text style={styles.status}>
-                可定位范围：
-                {isSeekReady
-                    ? `${seekableStart.toFixed(1)}s - ${
-                        duration > 0
-                            ? duration.toFixed(1)
-                            : seekableEnd.toFixed(1)
-                    }s`
-                    : '时间轴准备中'}
-              </Text>
-
-              <Text style={styles.label}>跳转到指定秒数</Text>
-
-              <View style={styles.seekRow}>
-                <TextInput
-                    value={seekInput}
-                    onChangeText={setSeekInput}
-                    keyboardType="decimal-pad"
-                    placeholder="输入秒数"
-                    placeholderTextColor="#888888"
-                    style={[styles.input, styles.seekInput]}
-                />
-                <View style={styles.seekButton}>
-                  <Button
-                      title="跳转"
-                      onPress={seekVideo}
-                      disabled={!isSeekReady}
-                  />
-                </View>
-              </View>
-
-              {playbackError ? (
-                  <Text style={styles.error}>
-                    播放错误：{playbackError}
-                  </Text>
-              ) : null}
+            <View style={styles.topBarLeft} pointerEvents="box-none">
+              <Pressable
+                  onPress={handleBack}
+                  style={styles.circleBtn}
+                  accessibilityRole="button"
+              >
+                <GlassSurface radius={22} />
+                <Text style={styles.backIcon}>‹</Text>
+              </Pressable>
+              {/* 剧名和集数，这里用固定文本占位，可替换为实际数据 */}
+              <Text style={styles.titleText}>{movieTitle || '正在播放'}{episodeName ? ` · ${episodeName}` : ''}</Text>
             </View>
+          </View>
 
-            
+          {/* === 左侧居中：锁屏按钮 === */}
+          <View style={[styles.lockContainer, !controlsVisible && styles.hidden]} pointerEvents="box-none">
+            <Pressable style={styles.circleBtn} accessibilityRole="button">
+              <GlassSurface radius={22} />
+              <Text style={styles.lockIcon}>🔓</Text>
+            </Pressable>
+          </View>
 
-            <Text style={styles.footer}>
-              Marco Movie · iOS 原生视频播放内核
-            </Text>
-          </ScrollView>
+          {/* === 中间：加载/错误提示区域 === */}
+          <View style={styles.centerArea} pointerEvents="box-none">
+            {!videoUrl ? (
+                <View style={styles.messageContainer}>
+                  <Text style={styles.errorTitle}>无法播放</Text>
+                  <Text style={styles.errorText}>缺少有效的视频播放地址，请返回详情页重试。</Text>
+                </View>
+            ) : playbackError ? (
+                <View style={styles.messageContainer}>
+                  <Text style={styles.errorTitle}>播放失败</Text>
+                  <Text style={styles.errorText}>{playbackError}</Text>
+                  <Pressable
+                      style={styles.retryButton}
+                      onPress={() => void startPlayback()}
+                  >
+                    <Text style={styles.retryText}>重试播放</Text>
+                  </Pressable>
+                </View>
+            ) : isBuffering && !isPlaying ? (
+                <View style={styles.loadingContainer}>
+                  <ActivityIndicator size="large" color="#FFFFFF" />
+                </View>
+            ) : null}
+
+            {/* === 中间控制按钮：后退10s / 播放暂停 / 前进10s === */}
+            {videoUrl && !playbackError ? (
+                <View style={[styles.centerControls, !controlsVisible && styles.hidden]} pointerEvents="box-none">
+                  <Pressable
+                      onPress={() => void seekBy(-10)}
+                      disabled={!hasSeekRange}
+                      style={styles.sideControlBtn}
+                  >
+                    <GlassSurface radius={25} />
+                    <Text style={styles.sideControlText}>↶ 10</Text>
+                  </Pressable>
+
+                  <Pressable
+                      onPress={() => void togglePlayback()}
+                      style={styles.playButton}
+                  >
+                    <GlassSurface radius={36} />
+                    <Text style={styles.playButtonText}>
+                      {isPlaying ? 'Ⅱ' : '▶'}
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                      onPress={() => void seekBy(10)}
+                      disabled={!hasSeekRange}
+                      style={styles.sideControlBtn}
+                  >
+                    <GlassSurface radius={25} />
+                    <Text style={styles.sideControlText}>10 ↷</Text>
+                  </Pressable>
+                </View>
+            ) : null}
+          </View>
+
+          {/* === 底部：进度条 + 底部控制栏 === */}
+          <View
+              style={[
+                styles.bottomSection,
+                {
+                  paddingBottom: Math.max(insets.bottom, 16),
+                  paddingLeft: Math.max(insets.left, 24),
+                  paddingRight: Math.max(insets.right, 24),
+                },
+                !controlsVisible && styles.hidden,
+              ]}
+              pointerEvents="box-none"
+          >
+            {/* 进度条 */}
+
+
+            {/* 底部信息与控制 */}
+            <View style={styles.bottomRow} pointerEvents="box-none">
+              {/* 左下角：时间 */}
+              <View style={styles.timeCapsule} pointerEvents="box-none">
+                <GlassSurface radius={20} />
+                <Text style={styles.timeText}>
+                  {formatTime(currentTime)} / {formatTime(duration)}
+                </Text>
+              </View>
+
+
+              {/* 右下角：视频规格信息 + 功能胶囊 + 全屏按钮 */}
+              <View style={styles.rightBottomControls} pointerEvents="box-none">
+
+                {/* 视频信息占位 */}
+                <Text style={styles.videoInfoText}>H264  1080P  502Kbps</Text>
+
+                <View style={styles.actionRow} pointerEvents="box-none">
+                  {/* 功能胶囊 */}
+                  <View style={styles.actionCapsule} pointerEvents="box-none">
+                    <GlassSurface radius={22} />
+                    <Pressable style={styles.capsuleBtn}>
+                      <Text style={styles.capsuleIcon}>|◀</Text>
+                    </Pressable>
+
+                    <Pressable style={styles.capsuleBtn} onPress={() => void changePlaybackRate()}>
+                      <Text style={styles.capsuleText}>{playbackRate}x</Text>
+                    </Pressable>
+
+                    <Pressable style={styles.capsuleBtn}>
+                      <Text style={styles.capsuleIcon}>☰</Text>
+                      <Text style={styles.capsuleText}>选集</Text>
+                    </Pressable>
+
+                    <Pressable style={styles.capsuleBtn}>
+                      <Text style={styles.capsuleIcon}>▶|</Text>
+                    </Pressable>
+                  </View>
+
+                  {/*/!* 全屏按钮 *!/*/}
+                  {/*<Pressable style={styles.circleBtn}>*/}
+                  {/*  <GlassSurface radius={22} />*/}
+                  {/*  <Text style={styles.fullscreenIcon}>⛶</Text>*/}
+                  {/*</Pressable>*/}
+                </View>
+              </View>
+            </View>
+            {hasSeekRange && !isLive ? (
+                <View style={styles.progressContainer} pointerEvents="none">
+                  <View style={styles.progressTrack}>
+                    <View
+                        style={[
+                          styles.progressFill,
+                          { width: `${progressPercent}%` },
+                        ]}
+                    />
+                    <View
+                        style={[
+                          styles.progressThumb,
+                          { left: `${progressPercent}%` },
+                        ]}
+                    />
+                  </View>
+                </View>
+            ) : null}
+          </View>
         </SafeAreaView>
-
-        <MarcoAVPlayerView
-            ref={playerRef}
-            source={appliedSource}
-            style={[
-              styles.playerOverlay,
-              {
-                left: isFullscreen ? 0 : playerFrame.x,
-                top: isFullscreen ? 0 : playerFrame.y,
-                width: isFullscreen
-                    ? (rootSize.width || windowWidth)
-                    : playerFrame.width,
-                height: isFullscreen
-                    ? (rootSize.height || windowHeight)
-                    : playerFrame.height,
-                borderRadius: isFullscreen ? 0 : 8,
-              },
-            ]}
-            onStatusChange={(event) => {
-              setPlaybackStatus(event.nativeEvent.status);
-            }}
-            onProgress={(event) => {
-              const progress = event.nativeEvent;
-
-              setCurrentTime(progress.currentTime);
-              setDuration(progress.duration);
-              setSeekableStart(progress.seekableStart);
-              setSeekableEnd(progress.seekableEnd);
-            }}
-            onBufferingChange={(event) => {
-              setBufferingState(event.nativeEvent);
-            }}
-            onPlaybackError={(event) => {
-              setPlaybackError(event.nativeEvent.message);
-            }}
-        />
-
-        {isFullscreen ? (
-            <View
-                style={[
-                  styles.fullscreenExit,
-                  {
-                    top: Math.max(insets.top, 12) + 8,
-                    right: Math.max(insets.right, 12) + 8,
-                  },
-                ]}
-            >
-              <Button title="退出全屏" onPress={toggleFullscreen} />
-            </View>
-        ) : null}
       </View>
   );
 }
@@ -426,109 +619,243 @@ export default function HomeScreen() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: '#101114',
-  },
-  safeArea: {
-    flex: 1,
-    backgroundColor: '#101114',
-  },
-  content: {
-    padding: 18,
-    paddingBottom: 40,
-    gap: 16,
-  },
-  title: {
-    color: '#FFFFFF',
-    fontSize: 23,
-    fontWeight: '700',
-  },
-  subtitle: {
-    color: '#A0A0A0',
-    fontSize: 12,
-  },
-  section: {
-    padding: 15,
-    borderRadius: 12,
-    backgroundColor: '#202126',
-    gap: 12,
-  },
-  sectionTitle: {
-    color: '#FFFFFF',
-    fontSize: 17,
-    fontWeight: '600',
-  },
-  label: {
-    color: '#D0D0D0',
-    fontSize: 13,
-  },
-  input: {
-    minHeight: 44,
-    paddingHorizontal: 12,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#45464D',
-    color: '#FFFFFF',
-    backgroundColor: '#15161A',
-    fontSize: 12,
-  },
-  button: {
-    marginVertical: 2,
-  },
-  videoContainer: {
-    width: '100%',
-    height: 220,
-    overflow: 'hidden',
-    borderRadius: 8,
     backgroundColor: '#000000',
   },
-  playerOverlay: {
-    position: 'absolute',
-    zIndex: 20,
-    backgroundColor: '#000000',
-    overflow: 'hidden',
-  },
-  fullscreenExit: {
-    position: 'absolute',
-    zIndex: 30,
-  },
-  controls: {
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    gap: 8,
-  },
-  controlButton: {
+  overlay: {
     flex: 1,
+    justifyContent: 'space-between',
+  },  hidden: {
+    display: 'none',
   },
-  rateRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  rateButton: {
-    minWidth: 82,
-  },
-  status: {
-    color: '#D6D6D6',
-    fontSize: 13,
-  },
-  seekRow: {
+
+  // === 顶部样式 ===
+  topBar: {
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
   },
-  seekInput: {
+  topBarLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  circleBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 0.8,
+    borderColor: 'rgba(255,255,255,0.26)',
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  backIcon: {
+    color: '#FFFFFF',
+    fontSize: 36,
+    lineHeight: 40,
+    marginTop: -4,
+  },
+  titleText: {
+    color: '#FFFFFF',
+    fontSize: 18,
+    fontWeight: '500',
+    textShadowColor: 'rgba(0,0,0,0.5)',
+    textShadowOffset: { width: 1, height: 1 },
+    textShadowRadius: 3,
+  },
+
+  // === 锁屏按钮 ===
+  lockContainer: {
+    position: 'absolute',
+    left: 24,
+    top: '50%',
+    transform: [{ translateY: -22 }],
+  },
+  lockIcon: {
+    color: '#FFFFFF',
+    fontSize: 20,
+  },
+
+  // === 中间控制区 ===
+  centerArea: {
     flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
-  seekButton: {
-    width: 90,
+  centerControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 40,
+    marginTop: 20,
   },
-  error: {
-    color: '#FF7777',
+  sideControlBtn: {
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 0.8,
+    borderColor: 'rgba(255,255,255,0.26)',
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  sideControlText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  playButton: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 0.8,
+    borderColor: 'rgba(255,255,255,0.26)',
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  playButtonText: {
+    color: '#FFFFFF',
+    fontSize: 28,
+    fontWeight: '600',
+    marginLeft: 4, // 视觉居中修正
+  },
+
+  // === 加载/报错 ===
+  loadingContainer: {
+    position: 'absolute',
+    top: '30%',
+  },
+  messageContainer: {
+    maxWidth: 440,
+    alignItems: 'center',
+    paddingHorizontal: 24,
+    gap: 12,
+    position: 'absolute',
+    top: '20%',
+  },
+  errorTitle: {
+    color: '#FFFFFF',
+    fontSize: 18,
+    fontWeight: '600',
+  },
+  errorText: {
+    color: '#D0D0D0',
+    fontSize: 13,
+    textAlign: 'center',
+    lineHeight: 20,
+  },
+  retryButton: {
+    marginTop: 6,
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 8,
+    backgroundColor: '#303030',
+  },
+  retryText: {
+    color: '#FFFFFF',
     fontSize: 13,
   },
-  footer: {
-    color: '#777777',
+
+  // === 底部区域 ===
+  bottomSection: {
+    paddingTop: 20,
+  },
+  progressContainer: {
+    paddingHorizontal: 24,
+    marginTop: 24,
+    marginBottom: 16,
+  },
+  progressTrack: {
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.3)',
+    position: 'relative',
+    justifyContent: 'center',
+  },
+  progressFill: {
+    position: 'absolute',
+    left: 0,
+    height: '100%',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 2,
+  },
+  progressThumb: {
+    position: 'absolute',
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: '#FFFFFF',
+    marginLeft: -6, // 居中修正
+  },
+  bottomRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-end',
+  },
+  timeCapsule: {
+    backgroundColor: 'rgba(0,0,0,0.24)',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 20,
+    borderWidth: 0.8,
+    borderColor: 'rgba(255,255,255,0.26)',
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  timeText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontVariant: ['tabular-nums'],
+  },
+  rightBottomControls: {
+    alignItems: 'flex-end',
+    gap: 8,
+  },
+  videoInfoText: {
+    color: '#D0D0D0',
     fontSize: 11,
-    textAlign: 'center',
+    marginBottom: 4,
+  },
+  actionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  actionCapsule: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(0,0,0,0.24)',
+    borderRadius: 22,
+    paddingHorizontal: 12,
+    height: 44,
+    gap: 16,
+    borderWidth: 0.8,
+    borderColor: 'rgba(255,255,255,0.26)',
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  capsuleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  capsuleIcon: {
+    color: '#FFFFFF',
+    fontSize: 16,
+  },
+  capsuleText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  fullscreenIcon: {
+    color: '#FFFFFF',
+    fontSize: 20,
   },
 });

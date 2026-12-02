@@ -8,8 +8,14 @@ public class MarcoAVPlayerView: ExpoView {
   public let onProgress = EventDispatcher()
   public let onBufferingChange = EventDispatcher()
 
-  private let player = AVPlayer()
+  private let player: AVPlayer = {
+    let player = AVPlayer()
+    player.automaticallyWaitsToMinimizeStalling = true
+    return player
+  }()
   private var currentSource: String?
+  private var requestHeaders: [String: String] = [:]
+  private var currentRequestHeaders: [String: String] = [:]
 
   private var itemStatusObservation: NSKeyValueObservation?
   private var timeControlObservation: NSKeyValueObservation?
@@ -67,12 +73,21 @@ public class MarcoAVPlayerView: ExpoView {
     }
   }
 
+  func setHeaders(_ headers: [String: String]?) {
+    requestHeaders = headers ?? [:]
+
+    if let source = currentSource {
+      setSource(source)
+    }
+  }
+
   func setSource(_ source: String?) {
     guard let source = source, !source.isEmpty else {
       player.pause()
       removeCurrentItemObservers()
       player.replaceCurrentItem(with: nil)
       currentSource = nil
+      currentRequestHeaders = [:]
 
       emitStatus("stopped")
       emitProgress()
@@ -90,15 +105,21 @@ public class MarcoAVPlayerView: ExpoView {
       return
     }
 
-    if currentSource == source && player.currentItem != nil {
+    if currentSource == source && currentRequestHeaders == requestHeaders && player.currentItem != nil {
       return
     }
 
     player.pause()
     removeCurrentItemObservers()
 
-    let item = AVPlayerItem(url: url)
+    let assetOptions: [String: Any] = [
+      "AVURLAssetHTTPHeaderFieldsKey": requestHeaders
+    ]
+    let asset = AVURLAsset(url: url, options: assetOptions)
+    let item = AVPlayerItem(asset: asset)
+
     currentSource = source
+    currentRequestHeaders = requestHeaders
     player.replaceCurrentItem(with: item)
 
     itemStatusObservation = item.observe(
@@ -290,9 +311,33 @@ public class MarcoAVPlayerView: ExpoView {
     }
 
     preferredPlaybackRate = Float(rate)
+    player.defaultRate = preferredPlaybackRate
 
     if player.timeControlStatus != .paused {
       player.rate = preferredPlaybackRate
+    }
+  }
+
+  private func activateAudioSession() -> Bool {
+    let audioSession = AVAudioSession.sharedInstance()
+
+    do {
+      try audioSession.setCategory(
+        .playback,
+        mode: .moviePlayback,
+        options: []
+      )
+      try audioSession.setActive(true)
+
+      player.isMuted = false
+      player.volume = 1.0
+
+      return true
+    } catch {
+      onPlaybackError([
+        "message": "Unable to activate audio playback: \(error.localizedDescription)"
+      ])
+      return false
     }
   }
 
@@ -304,7 +349,12 @@ public class MarcoAVPlayerView: ExpoView {
       return
     }
 
-    player.playImmediately(atRate: preferredPlaybackRate)
+    guard activateAudioSession() else {
+      return
+    }
+
+    player.defaultRate = preferredPlaybackRate
+    player.play()
   }
 
   func pause() {
@@ -426,6 +476,10 @@ public class MarcoAVPlayerModule: Module {
 
       Prop("source") { (view: MarcoAVPlayerView, source: String?) in
         view.setSource(source)
+      }
+
+      Prop("headers") { (view: MarcoAVPlayerView, headers: [String: String]?) in
+        view.setHeaders(headers)
       }
 
       AsyncFunction("play") { (view: MarcoAVPlayerView) in

@@ -1,84 +1,84 @@
-import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-
-const hotWords = ['热门电影', '高分剧集', '科幻', '悬疑', '动画'];
+import React from 'react';
+import {
+    View,
+    Text,
+    StyleSheet,
+    TextInput,
+    TouchableOpacity,
+    StatusBar,
+    Keyboard,
+    TouchableWithoutFeedback,
+    ScrollView
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 
 export default function SearchScreen() {
-  const [keyword, setKeyword] = useState('');
+    return (
+        // 1. 点击空白处收起键盘
+        <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
+            <View style={styles.container}>
+                <StatusBar barStyle="dark-content" />
 
-  return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <Text style={styles.eyebrow}>SEARCH</Text>
-        <Text style={styles.title}>搜索影视</Text>
-        <Text style={styles.subtitle}>输入片名，寻找你想看的作品。</Text>
+                <View style={styles.header}>
+                    <Text style={styles.title}>全局搜索</Text>
+                </View>
 
-        <View style={styles.searchBox}>
-          <Text style={styles.searchIcon}>⌕</Text>
-          <TextInput
-            value={keyword}
-            onChangeText={setKeyword}
-            placeholder="搜索电影、电视剧、动漫..."
-            placeholderTextColor="#737E8E"
-            style={styles.input}
-            returnKeyType="search"
-            clearButtonMode="while-editing"
-          />
-          {keyword.length > 0 ? (
-            <Pressable onPress={() => setKeyword('')}>
-              <Text style={styles.clear}>清除</Text>
-            </Pressable>
-          ) : null}
-        </View>
+                <View style={styles.searchBar}>
+                    <Ionicons name="search" size={20} color="#999" />
+                    <TextInput
+                        placeholder="搜索影片"
+                        placeholderTextColor="#999"
+                        style={styles.input}
+                        // 2. 设置回车键为“搜索”，并点击收起键盘
+                        returnKeyType="search"
+                        onSubmitEditing={Keyboard.dismiss}
+                        clearButtonMode="while-editing" // iOS 下自带清除按钮
+                    />
+                </View>
 
-        <Text style={styles.sectionTitle}>大家都在搜</Text>
-        <View style={styles.tags}>
-          {hotWords.map((word, index) => (
-            <Pressable key={word} style={styles.tag} onPress={() => setKeyword(word)}>
-              <Text style={styles.tagNumber}>0{index + 1}</Text>
-              <Text style={styles.tagText}>{word}</Text>
-            </Pressable>
-          ))}
-        </View>
+                {/* 3. 将内容区域改为 ScrollView，滑动时自动收起键盘 */}
+                <ScrollView
+                    keyboardShouldPersistTaps="handled"
+                    keyboardDismissMode="on-drag"
+                    showsVerticalScrollIndicator={false}
+                    contentContainerStyle={{ flexGrow: 1 }}
+                >
+                    <View style={styles.historyHeader}>
+                        <Text style={styles.historyTitle}>搜索历史</Text>
+                        <TouchableOpacity><Text style={styles.clearBtn}>清空</Text></TouchableOpacity>
+                    </View>
 
-        {keyword.length > 0 ? (
-          <View style={styles.result}>
-            <Text style={styles.resultTitle}>搜索准备就绪</Text>
-            <Text style={styles.resultText}>当前已输入“{keyword}”。接入影视源搜索接口后，将在这里显示匹配结果。</Text>
-          </View>
-        ) : (
-          <View style={styles.empty}>
-            <Text style={styles.emptyIcon}>⌕</Text>
-            <Text style={styles.emptyTitle}>开始探索片库</Text>
-            <Text style={styles.emptyText}>搜索结果将在这里呈现</Text>
-          </View>
-        )}
-      </ScrollView>
-    </SafeAreaView>
-  );
+                    {/* 历史记录项 */}
+                    <TouchableOpacity style={styles.historyItem}>
+                        <View style={styles.historyLeft}>
+                            <Ionicons name="time-outline" size={20} color="#666" style={{marginRight: 10}} />
+                            <Text style={styles.historyText}>末路兼职</Text>
+                        </View>
+                        <View style={styles.historyRight}>
+                            <TouchableOpacity><Ionicons name="close" size={20} color="#999" style={{marginRight: 15}} /></TouchableOpacity>
+                            <TouchableOpacity><Ionicons name="arrow-up-outline" size={20} color="#999" style={{transform: [{rotate: '45deg'}]}} /></TouchableOpacity>
+                        </View>
+                    </TouchableOpacity>
+
+                    {/* 此处可以继续添加搜索结果或更多历史记录 */}
+                </ScrollView>
+
+            </View>
+        </TouchableWithoutFeedback>
+    );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#090B10' },
-  content: { padding: 20, paddingBottom: 40 },
-  eyebrow: { color: '#E7B66B', fontSize: 10, letterSpacing: 2, fontWeight: '800', marginTop: 12 },
-  title: { color: '#F5F7FA', fontSize: 30, fontWeight: '900', marginTop: 10 },
-  subtitle: { color: '#8E98A8', fontSize: 13, marginTop: 8, marginBottom: 25 },
-  searchBox: { height: 54, borderRadius: 16, backgroundColor: '#171D27', borderWidth: 1, borderColor: '#293241', flexDirection: 'row', alignItems: 'center', paddingHorizontal: 15 },
-  searchIcon: { color: '#E7B66B', fontSize: 25, marginRight: 10 },
-  input: { flex: 1, color: '#F5F7FA', fontSize: 13, paddingVertical: 0 },
-  clear: { color: '#E7B66B', fontSize: 12, paddingLeft: 8 },
-  sectionTitle: { color: '#F5F7FA', fontSize: 17, fontWeight: '800', marginTop: 32, marginBottom: 15 },
-  tags: { gap: 10 },
-  tag: { flexDirection: 'row', alignItems: 'center', paddingVertical: 13, borderBottomWidth: 1, borderBottomColor: '#202733' },
-  tagNumber: { color: '#687486', fontSize: 10, width: 34 },
-  tagText: { color: '#DCE2EA', fontSize: 13, fontWeight: '600' },
-  empty: { alignItems: 'center', paddingTop: 70 },
-  emptyIcon: { color: '#394555', fontSize: 58 },
-  emptyTitle: { color: '#DCE2EA', fontSize: 15, fontWeight: '700', marginTop: 12 },
-  emptyText: { color: '#737E8E', fontSize: 11, marginTop: 7 },
-  result: { backgroundColor: '#171D27', borderRadius: 16, padding: 16, marginTop: 28 },
-  resultTitle: { color: '#F5F7FA', fontSize: 14, fontWeight: '700' },
-  resultText: { color: '#8E98A8', fontSize: 12, lineHeight: 19, marginTop: 8 },
+    container: { flex: 1, backgroundColor: '#FAFAFA' },
+    header: { paddingTop: 60, alignItems: 'center', paddingBottom: 20 },
+    title: { fontSize: 18, fontWeight: 'bold' },
+    searchBar: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', marginHorizontal: 20, height: 50, borderRadius: 25, paddingHorizontal: 20, marginBottom: 30, borderWidth: 1, borderColor: '#EEE' },
+    input: { flex: 1, marginLeft: 10, fontSize: 16, height: '100%' },
+    historyHeader: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 20, marginBottom: 15 },
+    historyTitle: { fontSize: 18, fontWeight: 'bold' },
+    clearBtn: { color: '#999', fontSize: 14 },
+    historyItem: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#fff', marginHorizontal: 20, height: 55, borderRadius: 27.5, paddingHorizontal: 20, borderWidth: 1, borderColor: '#EEE' },
+    historyLeft: { flexDirection: 'row', alignItems: 'center' },
+    historyText: { fontSize: 16, color: '#333' },
+    historyRight: { flexDirection: 'row', alignItems: 'center' },
 });
