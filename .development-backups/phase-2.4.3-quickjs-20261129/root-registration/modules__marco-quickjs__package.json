@@ -1,0 +1,15 @@
+﻿{
+  "name": "marco-quickjs",
+  "version": "1.0.0",
+  "description": "Isolated QuickJS-ng runtime for Marco Movie",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "peerDependencies": {
+    "expo": "*",
+    "react": "*",
+    "react-native": "*"
+  },
+  "devDependencies": {
+    "expo-modules-core": "~58.2.0"
+  }
+}

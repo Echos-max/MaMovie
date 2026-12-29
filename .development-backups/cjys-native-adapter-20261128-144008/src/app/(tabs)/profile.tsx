@@ -1,0 +1,601 @@
+import React, { useCallback, useState } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  TouchableOpacity,
+  ScrollView,
+  StatusBar,
+  Modal,
+  TextInput,
+  Switch,
+  Alert,
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect, useRouter } from 'expo-router';
+import {
+  editSubscription,
+  listSubscriptions,
+  moveSubscription,
+  removeSubscription,
+  setSubscriptionEnabled,
+} from '../../services/subscriptions';
+import type { SubscriptionRecord } from '../../types/subscription';
+
+export default function SettingsScreen() {
+  const router = useRouter();
+  const [subscriptions, setSubscriptions] = useState<SubscriptionRecord[]>([]);
+  const [selectedSubscription, setSelectedSubscription] =
+    useState<SubscriptionRecord | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editUrl, setEditUrl] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [updating, setUpdating] = useState(false);
+
+  const refreshSubscriptions = useCallback(async () => {
+    const records = await listSubscriptions();
+    setSubscriptions(records);
+
+    setSelectedSubscription((current) => {
+      if (!current) {
+        return null;
+      }
+
+      return records.find((item) => item.id === current.id) ?? null;
+    });
+
+    return records;
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+
+      listSubscriptions()
+        .then((records) => {
+          if (active) {
+            setSubscriptions(records);
+          }
+        })
+        .catch((error) => {
+          console.error('读取订阅列表失败：', error);
+        });
+
+      return () => {
+        active = false;
+      };
+    }, []),
+  );
+
+  const openSubscriptionManager = (subscription: SubscriptionRecord) => {
+    setSelectedSubscription(subscription);
+    setEditName(subscription.name);
+    setEditUrl(subscription.url);
+  };
+
+  const closeSubscriptionManager = () => {
+    if (saving || updating) {
+      return;
+    }
+
+    setSelectedSubscription(null);
+  };
+
+  const handleSave = async () => {
+    if (!selectedSubscription || saving || updating) {
+      return;
+    }
+
+    if (!editName.trim()) {
+      Alert.alert('提示', '请输入订阅名称。');
+      return;
+    }
+
+    if (!editUrl.trim()) {
+      Alert.alert('提示', '请输入订阅地址。');
+      return;
+    }
+
+    setSaving(true);
+
+    try {
+      const saved = await editSubscription({
+        id: selectedSubscription.id,
+        name: editName.trim(),
+        url: editUrl.trim(),
+      });
+
+      await refreshSubscriptions();
+      setSelectedSubscription(saved);
+      setEditName(saved.name);
+      setEditUrl(saved.url);
+
+      Alert.alert('保存成功', '订阅信息已更新。');
+    } catch (error) {
+      Alert.alert(
+        '保存失败',
+        error instanceof Error ? error.message : '订阅更新失败，请稍后重试。',
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggle = async (enabled: boolean) => {
+    if (!selectedSubscription || updating || saving) {
+      return;
+    }
+
+    setUpdating(true);
+
+    try {
+      await setSubscriptionEnabled(selectedSubscription.id, enabled);
+
+      setSelectedSubscription((current) =>
+        current ? { ...current, enabled: enabled ? 1 : 0 } : null,
+      );
+
+      setSubscriptions((current) =>
+        current.map((item) =>
+          item.id === selectedSubscription.id
+            ? { ...item, enabled: enabled ? 1 : 0 }
+            : item,
+        ),
+      );
+    } catch (error) {
+      Alert.alert(
+        '操作失败',
+        error instanceof Error ? error.message : '修改订阅状态失败。',
+      );
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const handleMove = async (direction: 'up' | 'down') => {
+    if (!selectedSubscription || updating || saving) {
+      return;
+    }
+
+    setUpdating(true);
+
+    try {
+      await moveSubscription(selectedSubscription.id, direction);
+      await refreshSubscriptions();
+    } catch (error) {
+      Alert.alert(
+        '调整失败',
+        error instanceof Error ? error.message : '调整订阅顺序失败。',
+      );
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const handleDelete = () => {
+    if (!selectedSubscription || updating || saving) {
+      return;
+    }
+
+    Alert.alert(
+      '删除订阅',
+      `确定删除「${selectedSubscription.name}」吗？该订阅关联的影视来源也会一并删除，此操作无法撤销。`,
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '删除',
+          style: 'destructive',
+          onPress: async () => {
+            if (!selectedSubscription) {
+              return;
+            }
+
+            setUpdating(true);
+
+            try {
+              await removeSubscription(selectedSubscription.id);
+              setSelectedSubscription(null);
+              await refreshSubscriptions();
+            } catch (error) {
+              Alert.alert(
+                '删除失败',
+                error instanceof Error ? error.message : '删除订阅失败。',
+              );
+            } finally {
+              setUpdating(false);
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  const selectedIndex = selectedSubscription
+    ? subscriptions.findIndex(
+        (item) => item.id === selectedSubscription.id,
+      )
+    : -1;
+
+  return (
+    <View style={styles.container}>
+      <StatusBar barStyle="dark-content" />
+
+      <View style={styles.header}>
+        <Text style={styles.headerTitle}>设置</Text>
+      </View>
+
+      <ScrollView
+        contentContainerStyle={{ paddingBottom: 100 }}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.section}>
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionTitle}>订阅</Text>
+            <TouchableOpacity
+              style={styles.row}
+              onPress={() => router.push('/add-subscription')}
+            >
+              <View style={styles.rowLeft}>
+                <Ionicons name="add" size={20} color="#4A90E2" />
+                <Text style={[styles.rowText, { color: '#4A90E2' }]}>
+                  添加订阅
+                </Text>
+              </View>
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.card}>
+            {subscriptions.map((subscription) => (
+              <React.Fragment key={subscription.id}>
+                <TouchableOpacity
+                  style={styles.row}
+                  activeOpacity={0.7}
+                  onPress={() => openSubscriptionManager(subscription)}
+                >
+                  <View style={styles.rowLeft}>
+                    <Ionicons
+                      name="list"
+                      size={20}
+                      color={subscription.enabled ? '#4A90E2' : '#999'}
+                    />
+                    <Text style={styles.rowText} numberOfLines={1}>
+                      {subscription.name}
+                    </Text>
+                  </View>
+
+                  <View style={styles.rowRight}>
+                    <Text style={styles.rowValue}>
+                      {subscription.status === 'error'
+                        ? '更新失败'
+                        : subscription.enabled
+                          ? `${subscription.source_count} 个来源`
+                          : '关'}
+                    </Text>
+                    <Ionicons
+                      name="chevron-forward"
+                      size={18}
+                      color="#CCC"
+                    />
+                  </View>
+                </TouchableOpacity>
+
+                <View style={styles.divider} />
+              </React.Fragment>
+            ))}
+          </View>
+        </View>
+      </ScrollView>
+
+      <Modal
+        visible={selectedSubscription !== null}
+        transparent
+        animationType="slide"
+        statusBarTranslucent
+        onRequestClose={closeSubscriptionManager}
+      >
+        <View style={styles.modalRoot}>
+          <TouchableOpacity
+            activeOpacity={1}
+            style={styles.modalBackdrop}
+            onPress={closeSubscriptionManager}
+          />
+
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            style={styles.keyboardContainer}
+          >
+            <View style={styles.sheet}>
+              <View style={styles.sheetHandle} />
+
+              <View style={styles.sheetHeader}>
+                <Text style={styles.sheetTitle}>订阅管理</Text>
+                <TouchableOpacity
+                  onPress={closeSubscriptionManager}
+                  disabled={saving || updating}
+                  hitSlop={10}
+                >
+                  <Ionicons name="close" size={24} color="#666" />
+                </TouchableOpacity>
+              </View>
+
+              {selectedSubscription && (
+                <ScrollView
+                  keyboardShouldPersistTaps="handled"
+                  showsVerticalScrollIndicator={false}
+                  contentContainerStyle={styles.sheetContent}
+                >
+                  <Text style={styles.fieldLabel}>订阅名称</Text>
+                  <TextInput
+                    value={editName}
+                    onChangeText={setEditName}
+                    placeholder="请输入订阅名称"
+                    placeholderTextColor="#AAA"
+                    style={styles.input}
+                    editable={!saving && !updating}
+                    maxLength={80}
+                    autoCapitalize="none"
+                  />
+
+                  <Text style={styles.fieldLabel}>订阅地址</Text>
+                  <TextInput
+                    value={editUrl}
+                    onChangeText={setEditUrl}
+                    placeholder="请输入 HTTP 或 HTTPS 订阅地址"
+                    placeholderTextColor="#AAA"
+                    style={[styles.input, styles.urlInput]}
+                    editable={!saving && !updating}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    keyboardType="url"
+                    multiline
+                  />
+
+                  <View style={styles.managerRow}>
+                    <View style={styles.managerTextGroup}>
+                      <Text style={styles.managerTitle}>启用订阅</Text>
+                      <Text style={styles.managerDescription}>
+                        单独控制该订阅是否启用
+                      </Text>
+                    </View>
+                    <Switch
+                      value={selectedSubscription.enabled === 1}
+                      onValueChange={handleToggle}
+                      disabled={saving || updating}
+                      trackColor={{ false: '#D5D5D5', true: '#4A90E2' }}
+                    />
+                  </View>
+
+                  <View style={styles.orderSection}>
+                    <Text style={styles.fieldLabel}>订阅顺序</Text>
+                    <View style={styles.orderButtons}>
+                      <TouchableOpacity
+                        style={[
+                          styles.orderButton,
+                          (selectedIndex <= 0 || updating || saving) &&
+                            styles.disabledButton,
+                        ]}
+                        disabled={selectedIndex <= 0 || updating || saving}
+                        onPress={() => handleMove('up')}
+                      >
+                        <Ionicons name="arrow-up" size={18} color="#4A90E2" />
+                        <Text style={styles.orderButtonText}>上移</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={[
+                          styles.orderButton,
+                          (selectedIndex < 0 ||
+                            selectedIndex >= subscriptions.length - 1 ||
+                            updating ||
+                            saving) &&
+                            styles.disabledButton,
+                        ]}
+                        disabled={
+                          selectedIndex < 0 ||
+                          selectedIndex >= subscriptions.length - 1 ||
+                          updating ||
+                          saving
+                        }
+                        onPress={() => handleMove('down')}
+                      >
+                        <Ionicons
+                          name="arrow-down"
+                          size={18}
+                          color="#4A90E2"
+                        />
+                        <Text style={styles.orderButtonText}>下移</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.saveButton,
+                      (saving || updating) && styles.disabledButton,
+                    ]}
+                    disabled={saving || updating}
+                    onPress={handleSave}
+                  >
+                    {saving ? (
+                      <ActivityIndicator color="#FFF" />
+                    ) : (
+                      <Text style={styles.saveButtonText}>保存修改</Text>
+                    )}
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.deleteButton,
+                      (saving || updating) && styles.disabledButton,
+                    ]}
+                    disabled={saving || updating}
+                    onPress={handleDelete}
+                  >
+                    <Ionicons name="trash-outline" size={18} color="#FF6B6B" />
+                    <Text style={styles.deleteButtonText}>删除此订阅</Text>
+                  </TouchableOpacity>
+
+                  {updating && (
+                    <ActivityIndicator
+                      style={styles.loading}
+                      color="#4A90E2"
+                    />
+                  )}
+                </ScrollView>
+              )}
+            </View>
+          </KeyboardAvoidingView>
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: '#F5F5F5' },
+  header: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    fontSize: 30,
+    fontWeight: 'bold',
+    alignItems: 'center',
+    paddingTop: 60,
+    paddingHorizontal: 20,
+    paddingBottom: 20,
+  },
+  headerTitle: { fontSize: 18, fontWeight: 'bold' },
+  section: { marginBottom: 25 },
+  sectionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    marginBottom: 10,
+    alignItems: 'center',
+  },
+  sectionTitle: {
+    fontSize: 16,
+    fontWeight: 'bold',
+    paddingHorizontal: 20,
+    marginBottom: 10,
+  },
+  card: {
+    backgroundColor: '#fff',
+    borderRadius: 15,
+    marginHorizontal: 20,
+    overflow: 'hidden',
+  },
+  row: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 15,
+    paddingHorizontal: 15,
+  },
+  rowLeft: { flexDirection: 'row', alignItems: 'center', flex: 1 },
+  rowText: { fontSize: 16, marginLeft: 15, flexShrink: 1 },
+  rowRight: { flexDirection: 'row', alignItems: 'center' },
+  rowValue: { color: '#999', marginRight: 10 },
+  divider: { height: 1, backgroundColor: '#F0F0F0', marginLeft: 50 },
+
+  modalRoot: { flex: 1, justifyContent: 'flex-end' },
+  modalBackdrop: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(0,0,0,0.35)',
+  },
+  keyboardContainer: { justifyContent: 'flex-end' },
+  sheet: {
+    backgroundColor: '#F5F5F5',
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    maxHeight: '88%',
+    paddingBottom: Platform.OS === 'ios' ? 30 : 20,
+  },
+  sheetHandle: {
+    width: 38,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: '#D0D0D0',
+    alignSelf: 'center',
+    marginTop: 10,
+    marginBottom: 8,
+  },
+  sheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 22,
+    paddingVertical: 12,
+  },
+  sheetTitle: { fontSize: 18, fontWeight: 'bold', color: '#222' },
+  sheetContent: { paddingHorizontal: 22, paddingBottom: 20 },
+  fieldLabel: {
+    fontSize: 14,
+    color: '#555',
+    fontWeight: '600',
+    marginTop: 14,
+    marginBottom: 8,
+  },
+  input: {
+    minHeight: 46,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#E5E5E5',
+    backgroundColor: '#FFF',
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    fontSize: 15,
+    color: '#222',
+  },
+  urlInput: { minHeight: 68, textAlignVertical: 'top' },
+  managerRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EAEAEA',
+  },
+  managerTextGroup: { flex: 1 },
+  managerTitle: { fontSize: 15, color: '#222', fontWeight: '600' },
+  managerDescription: { fontSize: 12, color: '#999', marginTop: 4 },
+  orderSection: { marginTop: 4 },
+  orderButtons: { flexDirection: 'row', gap: 12 },
+  orderButton: {
+    flex: 1,
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: '#EAF3FC',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+  },
+  orderButtonText: { fontSize: 14, color: '#4A90E2', fontWeight: '600' },
+  disabledButton: { opacity: 0.4 },
+  saveButton: {
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: '#4A90E2',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 24,
+  },
+  saveButtonText: { fontSize: 16, color: '#FFF', fontWeight: '600' },
+  deleteButton: {
+    height: 46,
+    borderRadius: 12,
+    backgroundColor: '#FFF',
+    borderWidth: 1,
+    borderColor: '#F2DADA',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 12,
+  },
+  deleteButtonText: { fontSize: 15, color: '#FF6B6B', fontWeight: '600' },
+  loading: { marginTop: 12 },
+});
