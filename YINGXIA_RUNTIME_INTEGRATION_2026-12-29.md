@@ -109,6 +109,12 @@ Windows 环境没有 Xcode、Apple Silicon clang 或 Objective-C 运行时，无
 
 设备构建首次会下载并编译 OpenJDK、Unicorn 和多个绑定库，耗时长且需要较大磁盘。modules/marco-jvm/ios/vendor/ 是生成目录，不应作为源码手工修补。
 
+### 2026-12-29 云端构建尝试记录
+
+原始项目归档约 100 MB，Windows 上传停在进度末尾且未创建构建记录。提交 e33ee56 新增 `.easignore`，仅从云端设备构建副本排除开发测试产物、Python 的模拟器二进制以及未被 xcframework 切片使用的根目录标准库副本，本地源码和模拟器文件完整保留。精简归档为 55.9 MB，随后在 8 分 01 秒内上传成功。
+
+EAS 在上传后、创建任务前拒绝了本次构建：账户 `guinn` 的免费套餐本月 iOS 构建额度已用完，提示将在 2027-01-01（UTC）重置。因此本次没有新的 build ID、IPA、云端编译日志或真机安装包；已有 2026-12-27 的两个 development-jvm 成品属于旧提交，不能作为本次映匣集成成功的证据。下一步需要在额度恢复后重新运行相同命令，或使用具有可用额度的 Expo 账户。若在 Apple Silicon Mac 上构建，则可绕过 EAS 云端额度。
+
 实机验收顺序应为：使用真实订阅添加源，确认归档下载和 MD5 通过；查看 MarcoJVMModule.inspectPlugin 是否识别 com.github.catvod.spider.WexAppV7Guard 等入口；打开目标源触发首次转换；分别验证目录、搜索、详情和播放；杀进程后确认转换缓存与信任绑定仍可用。首次转换可能很慢，冷启动不能以 1 秒作为验收标准。
 
 ## 尚未完成或尚未证实的部分
