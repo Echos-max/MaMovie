@@ -1,0 +1,66 @@
+# Learn more https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files
+
+# dependencies
+node_modules/
+
+# Expo
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# Native
+.kotlin/
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+
+# Metro
+.metro-health-check*
+
+# debug
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+
+# macOS
+.DS_Store
+*.pem
+
+# local env files
+.env*.local
+
+# typescript
+*.tsbuildinfo
+
+example
+
+# generated native folders
+/ios
+/android
+# The JVM module is staged by the EAS pre-install hook. Keep the iOS
+# module path visible to Expo Doctor while excluding generated files.
+/modules/marco-jvm/*.json
+/modules/marco-jvm/ios/Marco*
+/modules/marco-jvm/ios/vendor/
+/modules/marco-avplayer/ios/vendor/mpv/
+/modules/marco-cpython/ios/vendor/testbed/
+/modules/.marco-jvm.*/
+/build/jvm-link-probe/
+# Local environment files (keep the example template)
+.env
+.env.*
+!.env.example
+# Temporary worktrees used when generating native dependency patches
+.pnpm-patches/
+.expo-patches/
+
+# Independent runtime lab and local dependency backups (not part of app)
+marco-ios-runtime-lab/
+.development-backups/
+.dependency-backup-*/
+package-lock.json*.bak
+package.json*.bak

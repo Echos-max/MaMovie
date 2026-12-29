@@ -1,0 +1,788 @@
+import AVFoundation
+import AVKit
+import ExpoModulesCore
+import UIKit
+
+public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
+  public let onStatusChange = EventDispatcher()
+  public let onPlaybackError = EventDispatcher()
+  public let onProgress = EventDispatcher()
+  public let onBufferingChange = EventDispatcher()
+  public let onMediaInfo = EventDispatcher()
+  public let onPictureState = EventDispatcher()
+
+  var requestedSource: String?
+  var preferredEngine = "avplayer"
+  var requestedHeaders: [String: String] = [:]
+  var resizeMode = "fit"
+  var volume: Double = 1
+  private var mpv: MarcoMPVPlayback?
+  private var appliedEngine = ""
+  private var appliedVolume: Double = -1
+  private var picture: AVPictureInPictureController?
+  private var pictureObservation: NSKeyValueObservation?
+  private var sizeObservation: NSKeyValueObservation?
+  private var audioGroup: AVMediaSelectionGroup?
+  private var subtitleGroup: AVMediaSelectionGroup?
+  private var formatInfo: [String: Any] = [:]
+  private var infoTask: Task<Void, Never>?
+
+
+  private let player: AVPlayer = {
+    let player = AVPlayer()
+    player.automaticallyWaitsToMinimizeStalling = true
+    return player
+  }()
+  private var currentSource: String?
+  private var requestHeaders: [String: String] = [:]
+  private var currentRequestHeaders: [String: String] = [:]
+
+  private var itemStatusObservation: NSKeyValueObservation?
+  private var timeControlObservation: NSKeyValueObservation?
+  private var bufferEmptyObservation: NSKeyValueObservation?
+  private var likelyToKeepUpObservation: NSKeyValueObservation?
+  private var bufferFullObservation: NSKeyValueObservation?
+  private var preferredPlaybackRate: Float = 1.0
+  private var failureObserver: NSObjectProtocol?
+  private var endObserver: NSObjectProtocol?
+  private var timeObserverToken: Any?
+
+  override public class var layerClass: AnyClass {
+    AVPlayerLayer.self
+  }
+
+  private var playerLayer: AVPlayerLayer {
+    return layer as! AVPlayerLayer
+  }
+
+  public override func layoutSubviews() {
+    super.layoutSubviews()
+    configureLayers()
+  }
+
+  deinit {
+    mpv?.invalidate()
+    removeCurrentItemObservers()
+
+    if let token = timeObserverToken {
+      player.removeTimeObserver(token)
+    }
+
+    player.pause()
+    player.replaceCurrentItem(with: nil)
+  }
+
+  private func removeCurrentItemObservers() {
+    pictureObservation?.invalidate()
+    pictureObservation = nil
+    picture?.delegate = nil
+    picture?.stopPictureInPicture()
+    picture = nil
+    sizeObservation?.invalidate()
+    sizeObservation = nil
+    infoTask?.cancel()
+    infoTask = nil
+    audioGroup = nil
+    subtitleGroup = nil
+    formatInfo.removeAll()
+    itemStatusObservation?.invalidate()
+    itemStatusObservation = nil
+
+    timeControlObservation?.invalidate()
+    timeControlObservation = nil
+
+    bufferEmptyObservation?.invalidate()
+    bufferEmptyObservation = nil
+
+    likelyToKeepUpObservation?.invalidate()
+    likelyToKeepUpObservation = nil
+
+    bufferFullObservation?.invalidate()
+    bufferFullObservation = nil
+
+    if let observer = failureObserver {
+      NotificationCenter.default.removeObserver(observer)
+      failureObserver = nil
+    }
+
+    if let observer = endObserver {
+      NotificationCenter.default.removeObserver(observer)
+      endObserver = nil
+    }
+  }
+
+  private func reportFailure(_ error: NSError?) {
+    let cause = (error?.userInfo[NSUnderlyingErrorKey] as? NSError) ?? error
+    let transient = cause?.domain == NSURLErrorDomain && [
+      NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost, NSURLErrorNotConnectedToInternet,
+      NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost
+    ].contains(cause?.code ?? 0)
+    onPlaybackError([
+      "message": error?.localizedDescription ?? "播放中断，请重试。",
+      "retryable": transient,
+      "engineFallback": true
+    ])
+  }
+
+  private func configureLayers() {
+    playerLayer.player = mpv == nil ? player : nil
+    playerLayer.videoGravity = resizeMode == "fill" ? .resizeAspectFill : resizeMode == "stretch" ? .resize : .resizeAspect
+    if let layer = mpv?.videoLayer {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      layer.frame = bounds
+      layer.contentsGravity = resizeMode == "fill" ? .resizeAspectFill : resizeMode == "stretch" ? .resize : .resizeAspect
+      CATransaction.commit()
+    }
+  }
+
+  func applyProps() {
+    let nextEngine = preferredEngine == "mpv" && MarcoMPVPlayback.isSupported() ? "mpv" : "avplayer"
+    requestHeaders = requestedHeaders.filter { key, value in
+      !key.isEmpty && key.count <= 128 && value.count <= 8192 &&
+        key.rangeOfCharacter(from: .newlines) == nil && value.rangeOfCharacter(from: .newlines) == nil
+    }
+    if currentSource != requestedSource || currentRequestHeaders != requestHeaders || appliedEngine != nextEngine {
+      mpv?.invalidate()
+      mpv = nil
+      player.pause()
+      removeCurrentItemObservers()
+      player.replaceCurrentItem(with: nil)
+      currentSource = nil
+      appliedVolume = -1
+      appliedEngine = nextEngine
+      setSource(requestedSource)
+    }
+    configureLayers()
+    if appliedVolume != volume {
+      appliedVolume = volume
+      player.volume = Float(volume)
+      mpv?.volume(volume)
+    }
+  }
+
+  private func setupMPV(_ source: String) {
+    let playback = MarcoMPVPlayback(handler: { [weak self] name, payload in
+      guard let self, self.mpv != nil else { return }
+      switch name {
+      case "media": self.onMediaInfo(payload)
+      case "progress": self.onProgress(payload)
+      case "buffer": self.onBufferingChange(payload)
+      case "error": self.onPlaybackError(payload)
+      case "status": self.onStatusChange(payload)
+      default: break
+      }
+    })
+    mpv = playback
+    currentSource = source
+    currentRequestHeaders = requestHeaders
+    layer.addSublayer(playback.videoLayer)
+    onPictureState(["active": false, "available": false])
+    emitStatus("loading")
+    playback.load(url: source, headers: requestHeaders)
+  }
+
+  private func setSource(_ source: String?) {
+    guard let source = source, !source.isEmpty else {
+      player.pause()
+      removeCurrentItemObservers()
+      player.replaceCurrentItem(with: nil)
+      currentSource = nil
+      currentRequestHeaders = [:]
+
+      emitStatus("stopped")
+      emitProgress()
+      return
+    }
+
+    guard
+      let url = URL(string: source),
+      let scheme = url.scheme?.lowercased(),
+      scheme == "https" || scheme == "http"
+    else {
+      onPlaybackError([
+        "message": "Invalid video URL. Only HTTP and HTTPS are supported."
+      ])
+      return
+    }
+
+    if appliedEngine == "mpv" {
+      setupMPV(source)
+      return
+    }
+
+    player.pause()
+    removeCurrentItemObservers()
+
+    let assetOptions: [String: Any] = [
+      "AVURLAssetHTTPHeaderFieldsKey": requestHeaders
+    ]
+    let asset = AVURLAsset(url: url, options: assetOptions)
+    let item = AVPlayerItem(asset: asset)
+
+    currentSource = source
+    currentRequestHeaders = requestHeaders
+    player.replaceCurrentItem(with: item)
+    sizeObservation = item.observe(\.presentationSize, options: [.new]) { [weak self] observed, _ in
+      DispatchQueue.main.async { self?.emitMediaInfo(observed) }
+    }
+
+    itemStatusObservation = item.observe(
+      \.status,
+      options: [.initial, .new]
+    ) { [weak self] observedItem, _ in
+      DispatchQueue.main.async {
+        guard
+          let self = self,
+          self.player.currentItem === observedItem
+        else {
+          return
+        }
+
+        switch observedItem.status {
+        case .readyToPlay:
+          self.configurePicture()
+          self.loadMediaInfo(observedItem)
+          self.emitStatus("ready")
+          self.emitProgress()
+
+        case .failed:
+          self.reportFailure(observedItem.error as NSError?)
+
+        case .unknown:
+          self.emitStatus("loading")
+
+        @unknown default:
+          self.emitStatus("unknown")
+        }
+      }
+    }
+
+    bufferEmptyObservation = item.observe(
+      \.isPlaybackBufferEmpty,
+      options: [.initial, .new]
+    ) { [weak self] observedItem, _ in
+      DispatchQueue.main.async {
+        guard
+          let self = self,
+          self.player.currentItem === observedItem
+        else {
+          return
+        }
+        self.emitBufferingState(for: observedItem)
+      }
+    }
+
+    likelyToKeepUpObservation = item.observe(
+      \.isPlaybackLikelyToKeepUp,
+      options: [.initial, .new]
+    ) { [weak self] observedItem, _ in
+      DispatchQueue.main.async {
+        guard
+          let self = self,
+          self.player.currentItem === observedItem
+        else {
+          return
+        }
+        self.emitBufferingState(for: observedItem)
+      }
+    }
+
+    bufferFullObservation = item.observe(
+      \.isPlaybackBufferFull,
+      options: [.initial, .new]
+    ) { [weak self] observedItem, _ in
+      DispatchQueue.main.async {
+        guard
+          let self = self,
+          self.player.currentItem === observedItem
+        else {
+          return
+        }
+        self.emitBufferingState(for: observedItem)
+      }
+    }
+
+    timeControlObservation = player.observe(
+      \.timeControlStatus,
+      options: [.initial, .new]
+    ) { [weak self] observedPlayer, _ in
+      DispatchQueue.main.async {
+        guard
+          let self = self,
+          observedPlayer.currentItem != nil
+        else {
+          return
+        }
+
+        switch observedPlayer.timeControlStatus {
+        case .playing:
+          self.emitStatus("playing")
+
+        case .paused:
+          self.emitStatus("paused")
+
+        case .waitingToPlayAtSpecifiedRate:
+          self.emitStatus("buffering")
+
+        @unknown default:
+          self.emitStatus("unknown")
+        }
+
+        if let currentItem = observedPlayer.currentItem {
+          self.emitBufferingState(for: currentItem)
+        }
+      }
+    }
+
+    failureObserver = NotificationCenter.default.addObserver(
+      forName: .AVPlayerItemFailedToPlayToEndTime,
+      object: item,
+      queue: .main
+    ) { [weak self] notification in
+      guard let self, let failed = notification.object as? AVPlayerItem,
+            self.player.currentItem === failed else { return }
+      let error = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
+      self.emitProgress()
+      self.reportFailure(error ?? (failed.error as NSError?))
+    }
+
+    endObserver = NotificationCenter.default.addObserver(
+      forName: .AVPlayerItemDidPlayToEndTime,
+      object: item,
+      queue: .main
+    ) { [weak self] notification in
+      guard
+        let self = self,
+        let endedItem = notification.object as? AVPlayerItem,
+        self.player.currentItem === endedItem
+      else {
+        return
+      }
+
+      self.emitStatus("ended")
+      self.emitProgress()
+    }
+
+    installPeriodicTimeObserver()
+    emitStatus("loading")
+  }
+
+  private func loadMediaInfo(_ item: AVPlayerItem) {
+    infoTask?.cancel()
+    infoTask = Task { @MainActor [weak self, weak item] in
+      guard let item else { return }
+      let audio = try? await item.asset.loadMediaSelectionGroup(for: .audible)
+      let subtitles = try? await item.asset.loadMediaSelectionGroup(for: .legible)
+      guard !Task.isCancelled, let self, self.player.currentItem === item else { return }
+      self.audioGroup = audio
+      self.subtitleGroup = subtitles
+      self.emitMediaInfo(item)
+      let tracks = try? await item.asset.loadTracks(withMediaType: .video)
+      guard let track = tracks?.first, let formats = try? await track.load(.formatDescriptions),
+            let description = formats.first, !Task.isCancelled, self.player.currentItem === item else { return }
+      let fourcc = CMFormatDescriptionGetMediaSubType(description)
+      let bytes = [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: fourcc >> $0) }
+      let codec = String(bytes: bytes, encoding: .ascii)?.trimmingCharacters(in: .whitespaces) ?? ""
+      let transfer = CMFormatDescriptionGetExtension(description,
+        extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String ?? ""
+      self.formatInfo["codec"] = codec
+      if codec == "dvh1" || codec == "dvhe" {
+        self.formatInfo["dynamicRange"] = "Dolby Vision"
+      } else if transfer.contains("2084") {
+        self.formatInfo["dynamicRange"] = "PQ"
+      } else if transfer.contains("HLG") {
+        self.formatInfo["dynamicRange"] = "HLG"
+      }
+      self.emitMediaInfo(item)
+    }
+  }
+
+  private func emitMediaInfo(_ item: AVPlayerItem) {
+    guard item === player.currentItem else { return }
+    let selection = item.currentMediaSelection
+    func entries(_ group: AVMediaSelectionGroup?) -> [[String: Any]] {
+      guard let group else { return [] }
+      let current = selection.selectedMediaOption(in: group)
+      return group.options.enumerated().map { index, option in
+        ["id": index, "name": option.displayName, "selected": option == current]
+      }
+    }
+    var values = formatInfo
+    let size = item.presentationSize
+    if size.width.isFinite && size.height.isFinite && size.width > 0 && size.height > 0 {
+      values["width"] = Int(size.width)
+      values["height"] = Int(size.height)
+    }
+    if let rate = item.accessLog()?.events.last?.indicatedBitrate, rate.isFinite && rate > 0 {
+      values["bitrate"] = rate
+    }
+    values["audio"] = entries(audioGroup)
+    values["subtitles"] = entries(subtitleGroup)
+    onMediaInfo(values)
+  }
+
+  func selectTrack(_ type: String, _ id: Int) {
+    if let mpv { mpv.select(type: type, id: id); return }
+    guard let item = player.currentItem else { return }
+    let subtitle = type == "subtitle"
+    guard let group = subtitle ? subtitleGroup : audioGroup else { return }
+    if id == -1 && subtitle && group.allowsEmptySelection {
+      item.select(nil, in: group)
+    } else if group.options.indices.contains(id) {
+      item.select(group.options[id], in: group)
+    }
+    emitMediaInfo(item)
+  }
+
+  private func configurePicture() {
+    guard picture == nil, AVPictureInPictureController.isPictureInPictureSupported() else { return }
+    playerLayer.player = player
+    picture = AVPictureInPictureController(playerLayer: playerLayer)
+    picture?.delegate = self
+    pictureObservation = picture?.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] _, _ in
+      DispatchQueue.main.async { self?.emitPictureState() }
+    }
+  }
+
+  private func emitPictureState(_ message: String = "") {
+    onPictureState(["available": picture?.isPictureInPicturePossible ?? false,
+                    "active": picture?.isPictureInPictureActive ?? false, "message": message])
+  }
+
+  func togglePictureInPicture() {
+    guard let picture else { emitPictureState("此设备不支持画中画。"); return }
+    if picture.isPictureInPictureActive {
+      picture.stopPictureInPicture()
+    } else if picture.isPictureInPicturePossible {
+      picture.startPictureInPicture()
+    } else {
+      emitPictureState("当前媒体暂时无法使用画中画。")
+    }
+  }
+
+  public func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
+    emitPictureState()
+  }
+
+  public func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+    emitPictureState()
+  }
+
+  public func pictureInPictureController(_ controller: AVPictureInPictureController,
+    failedToStartPictureInPictureWithError error: Error) {
+    emitPictureState(error.localizedDescription)
+  }
+
+  public func pictureInPictureController(_ controller: AVPictureInPictureController,
+    restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+    completionHandler(window != nil)
+  }
+
+  private func installPeriodicTimeObserver() {
+    guard timeObserverToken == nil else {
+      return
+    }
+
+    let interval = CMTime(
+      seconds: 0.25,
+      preferredTimescale: 600
+    )
+
+    timeObserverToken = player.addPeriodicTimeObserver(
+      forInterval: interval,
+      queue: .main
+    ) { [weak self] _ in
+      if self?.mpv == nil { self?.emitProgress() }
+    }
+  }
+
+  private func seekableBounds() -> (start: Double, end: Double)? {
+    guard
+      let item = player.currentItem,
+      let value = item.seekableTimeRanges.last
+    else {
+      return nil
+    }
+
+    let range = value.timeRangeValue
+    let start = range.start.seconds
+    let end = CMTimeRangeGetEnd(range).seconds
+
+    guard
+      start.isFinite,
+      end.isFinite,
+      end >= start
+    else {
+      return nil
+    }
+
+    return (start, end)
+  }
+
+  private func emitBufferingState(for item: AVPlayerItem) {
+    onBufferingChange([
+      "isBuffering": player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+      "isPlaybackLikelyToKeepUp": item.isPlaybackLikelyToKeepUp,
+      "isPlaybackBufferEmpty": item.isPlaybackBufferEmpty,
+      "isPlaybackBufferFull": item.isPlaybackBufferFull
+    ])
+  }
+
+  func setPlaybackRate(_ rate: Double) {
+    guard rate.isFinite, rate >= 0.5, rate <= 3.0 else {
+      onPlaybackError([
+        "message": "Playback rate must be between 0.5x and 3.0x."
+      ])
+      return
+    }
+
+    preferredPlaybackRate = Float(rate)
+    if let mpv { mpv.rate(rate); return }
+    player.defaultRate = preferredPlaybackRate
+
+    if player.timeControlStatus != .paused {
+      player.rate = preferredPlaybackRate
+    }
+  }
+
+  private func activateAudioSession() -> Bool {
+    let audioSession = AVAudioSession.sharedInstance()
+
+    do {
+      try audioSession.setCategory(
+        .playback,
+        mode: .moviePlayback,
+        options: []
+      )
+      try audioSession.setActive(true)
+
+      player.isMuted = false
+      player.volume = Float(volume)
+
+      return true
+    } catch {
+      onPlaybackError([
+        "message": "Unable to activate audio playback: \(error.localizedDescription)"
+      ])
+      return false
+    }
+  }
+
+  func play() {
+    if let mpv {
+      if activateAudioSession() { mpv.pause(false) }
+      return
+    }
+    guard player.currentItem != nil else {
+      onPlaybackError([
+        "message": "No video source has been loaded."
+      ])
+      return
+    }
+
+    guard activateAudioSession() else {
+      return
+    }
+
+    player.defaultRate = preferredPlaybackRate
+    player.play()
+  }
+
+  func pause() {
+    if let mpv { mpv.pause(true); return }
+    player.pause()
+  }
+
+  func stop() {
+    if let mpv { mpv.pause(true); mpv.seek(0); return }
+    player.pause()
+
+    guard let item = player.currentItem else {
+      emitStatus("stopped")
+      emitProgress()
+      return
+    }
+
+    let target: Double
+
+    if item.duration.isIndefinite {
+      target = seekableBounds()?.start ?? player.currentTime().seconds
+    } else {
+      target = 0
+    }
+
+    guard target.isFinite else {
+      emitStatus("stopped")
+      emitProgress()
+      return
+    }
+
+    player.seek(
+      to: CMTime(seconds: target, preferredTimescale: 600),
+      toleranceBefore: .zero,
+      toleranceAfter: .zero
+    ) { [weak self] _ in
+      DispatchQueue.main.async {
+        self?.emitStatus("stopped")
+        self?.emitProgress()
+      }
+    }
+  }
+
+  func seekTo(_ seconds: Double) {
+    guard seconds.isFinite, seconds >= 0 else {
+      onPlaybackError([
+        "message": "Invalid seek position."
+      ])
+      return
+    }
+
+    if let mpv { mpv.seek(seconds); return }
+    guard let item = player.currentItem else {
+      onPlaybackError([
+        "message": "No video source has been loaded."
+      ])
+      return
+    }
+
+    let target: Double
+
+    if item.duration.seconds.isFinite && item.duration.seconds > 0 {
+      target = min(seconds, item.duration.seconds)
+    } else if let bounds = seekableBounds() {
+      target = min(max(seconds, bounds.start), bounds.end)
+    } else {
+      onPlaybackError([
+        "message": "The media timeline is not ready for seeking."
+      ])
+      return
+    }
+
+    let time = CMTime(
+      seconds: target,
+      preferredTimescale: 600
+    )
+
+    player.seek(
+      to: time,
+      toleranceBefore: .zero,
+      toleranceAfter: .zero
+    ) { [weak self] _ in
+      DispatchQueue.main.async {
+        self?.emitProgress()
+      }
+    }
+  }
+
+  private func emitStatus(_ status: String) {
+    let currentTime = player.currentTime().seconds
+    let duration = player.currentItem?.duration.seconds ?? 0
+
+    onStatusChange([
+      "status": status,
+      "currentTime": currentTime.isFinite ? currentTime : 0,
+      "duration": duration.isFinite ? duration : 0
+    ])
+  }
+
+  private func emitProgress() {
+    let item = player.currentItem
+    let currentTime = player.currentTime().seconds
+    let duration = item?.duration.seconds ?? 0
+    let bounds = seekableBounds()
+
+    onProgress([
+      "currentTime": currentTime.isFinite ? currentTime : 0,
+      "duration": duration.isFinite ? duration : 0,
+      "isLive": item?.duration.isIndefinite ?? false,
+      "seekableStart": bounds?.start ?? 0,
+      "seekableEnd": bounds?.end ?? 0
+    ])
+  }
+}
+
+public class MarcoAVPlayerModule: Module {
+  public func definition() -> ModuleDefinition {
+    Name("MarcoAVPlayer")
+    Constant("mpvSupported") { MarcoMPVPlayback.isSupported() }
+
+    View(MarcoAVPlayerView.self) {
+      Events("onStatusChange", "onPlaybackError", "onProgress", "onBufferingChange", "onMediaInfo", "onPictureState")
+
+      Prop("source") { (view: MarcoAVPlayerView, source: String?) in
+        view.requestedSource = source
+      }
+
+      Prop("headers") { (view: MarcoAVPlayerView, headers: [String: String]?) in
+        view.requestedHeaders = headers ?? [:]
+      }
+
+      Prop("engine") { (view: MarcoAVPlayerView, engine: String?) in
+        view.preferredEngine = engine ?? "avplayer"
+      }
+
+      Prop("resizeMode") { (view: MarcoAVPlayerView, mode: String?) in
+        view.resizeMode = mode ?? "fit"
+      }
+
+      Prop("volume") { (view: MarcoAVPlayerView, volume: Double?) in
+        view.volume = max(0, min(1, volume ?? 1))
+      }
+
+      OnViewDidUpdateProps { (view: MarcoAVPlayerView) in view.applyProps() }
+
+      AsyncFunction("selectTrack") { (view: MarcoAVPlayerView, type: String, id: Int) in
+        view.selectTrack(type, id)
+      }
+
+      AsyncFunction("togglePictureInPicture") { (view: MarcoAVPlayerView) in
+        view.togglePictureInPicture()
+      }
+
+      AsyncFunction("play") { (view: MarcoAVPlayerView) in
+        view.play()
+      }
+
+      AsyncFunction("setPlaybackRate") { (view: MarcoAVPlayerView, rate: Double) in
+        view.setPlaybackRate(rate)
+      }
+
+      AsyncFunction("pause") { (view: MarcoAVPlayerView) in
+        view.pause()
+      }
+
+      AsyncFunction("stop") { (view: MarcoAVPlayerView) in
+        view.stop()
+      }
+
+      AsyncFunction("seekTo") { (view: MarcoAVPlayerView, seconds: Double) in
+        view.seekTo(seconds)
+      }
+    }
+  }
+}
+
+public class MarcoRoutePickerView: ExpoView {
+  private let picker = AVRoutePickerView(frame: .zero)
+
+  public required init(appContext: AppContext? = nil) {
+    super.init(appContext: appContext)
+    picker.tintColor = .white
+    picker.activeTintColor = .systemBlue
+    picker.prioritizesVideoDevices = true
+    addSubview(picker)
+  }
+
+  public override func layoutSubviews() {
+    super.layoutSubviews()
+    picker.frame = bounds
+  }
+}
+
+public class MarcoRoutePickerModule: Module {
+  public func definition() -> ModuleDefinition {
+    Name("MarcoRoutePicker")
+    View(MarcoRoutePickerView.self) {}
+  }
+}

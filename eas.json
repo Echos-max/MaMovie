@@ -1,0 +1,34 @@
+{
+  "cli": {
+    "version": ">= 16.0.0",
+    "appVersionSource": "local"
+  },
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "ios": {
+        "simulator": false
+      }
+    },
+    "development-jvm": {
+      "extends": "development",
+      "env": {
+        "MARCO_JVM_SMOKE": "1"
+      }
+    },
+    "development-jvm-simulator": {
+      "extends": "development-simulator",
+      "env": {
+        "MARCO_JVM_SMOKE": "1",
+        "MARCO_JVM_TARGET": "simulator"
+      }
+    },
+    "development-simulator": {
+      "extends": "development",
+      "ios": {
+        "simulator": true
+      }
+    }
+  }
+}

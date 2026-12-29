@@ -1,0 +1,15 @@
+{
+  "name": "marco-cpython",
+  "version": "1.0.0",
+  "description": "Embedded CPython 3.15 runtime for Marco Movie",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "peerDependencies": {
+    "expo": "*",
+    "react": "*",
+    "react-native": "*"
+  },
+  "devDependencies": {
+    "expo-modules-core": "~58.2.0"
+  }
+}

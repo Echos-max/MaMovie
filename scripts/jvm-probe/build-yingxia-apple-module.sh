@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Builds the same interpreter-only Apple Java runtime used by Yingxia. The
+# pinned checkout is fetched into build/, never edited in place outside build/.
+if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
+  echo 'The Yingxia Apple runtime requires an Apple Silicon macOS worker with Xcode.' >&2
+  exit 1
+fi
+
+project_dir=$(cd "$(dirname "$0")/../.." && pwd)
+target=${1:-ios}
+module_dir=${2:-$project_dir/modules/marco-jvm}
+case "$target" in
+  ios) platform=iphoneos ;;
+  ios-simulator) platform=iphonesimulator ;;
+  *) echo "Usage: $0 [ios|ios-simulator] [module-output]" >&2; exit 2 ;;
+esac
+
+reference_revision=5a0a044fcc0fd1ab618978a0d1b8aa06907caaf5
+builder_root="$project_dir/build/yingxia-builder"
+reference_dir="$builder_root/tvbox-silicon"
+mkdir -p "$builder_root"
+if [[ ! -d "$reference_dir/.git" ]]; then
+  git clone --filter=blob:none --no-checkout https://github.com/jo32/tvbox-silicon.git "$reference_dir"
+fi
+git -C "$reference_dir" fetch --depth=1 --no-tags origin "$reference_revision"
+git -C "$reference_dir" reset --hard "$reference_revision"
+git -C "$reference_dir" clean -fd
+
+if [[ -z "${JAVA_HOME:-}" ]]; then
+  JAVA_HOME=$(/usr/libexec/java_home -v 19)
+fi
+export JAVA_HOME
+if [[ ! -x "$JAVA_HOME/bin/javac" ]]; then
+  echo 'JDK 19 or newer is required to compile the Java compatibility host.' >&2
+  exit 1
+fi
+if [[ -n "${MAVEN_BIN:-}" && -x "$MAVEN_BIN" ]]; then
+  export MAVEN_BIN
+elif command -v mvn >/dev/null; then
+  export MAVEN_BIN=$(command -v mvn)
+else
+  echo 'Maven is required to compile the Java compatibility host.' >&2
+  exit 1
+fi
+
+# Keep our read-only archive inspector in Yingxia's package so the native
+# module can identify classes without initializing a spider or its Guard.
+python3 - "$project_dir/scripts/jvm-probe/CspPluginInspector.java" \
+  "$reference_dir/Runtime/JavaHost/src/main/java/tvbox/runtime/MarcoPluginInspector.java" <<'PY'
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1]).read_text(encoding='utf-8')
+source = source.replace('package com.marco.jvm;', 'package tvbox.runtime;', 1)
+source = source.replace('CspPluginInspector', 'MarcoPluginInspector')
+Path(sys.argv[2]).write_text(source, encoding='utf-8')
+PY
+python3 - "$reference_dir/Runtime/AppleRuntime/Java/tvbox/runtime/AppleBootstrap.java" <<'PY'
+from pathlib import Path
+import sys
+
+file = Path(sys.argv[1])
+source = file.read_text(encoding='utf-8')
+needle = '        try { return InProcessHost.request(input); }'
+replacement = '''        try {
+            org.json.JSONObject command = new org.json.JSONObject(input);
+            if ("inspect".equals(command.optString("command"))) return MarcoPluginInspector.response(input);
+        } catch (org.json.JSONException notACommand) { }
+        try { return InProcessHost.request(input); }'''
+if needle not in source:
+    raise SystemExit('AppleBootstrap dispatch changed upstream; review the bridge patch.')
+file.write_text(source.replace(needle, replacement, 1), encoding='utf-8')
+PY
+
+(
+  cd "$reference_dir"
+  Scripts/build-java-host.sh
+  Scripts/package-apple-runtime.sh "$target"
+)
+
+runtime="$reference_dir/build/AppleRuntime/$platform"
+stage=$(mktemp -d "$(dirname "$module_dir")/.marco-jvm.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+cp -R "$project_dir/scripts/jvm-probe/native/." "$stage/"
+rm -f "$stage/ios/MarcoJVMCheck.c" "$stage/ios/MarcoJVMSession.c" \
+  "$stage/ios/MarcoJVMBridge.c" "$stage/ios/MarcoJVMBridge.h"
+
+vendor="$stage/ios/vendor"
+mkdir -p "$vendor/include" "$vendor/MarcoJVMHome.bundle"
+cp "$runtime/lib/libTVAppleRuntime.a" "$vendor/libMarcoJVM.a"
+cp "$runtime/include/jni.h" "$runtime/include/jni_md.h" "$vendor/include/"
+cp -R "$runtime/Resources/." "$vendor/MarcoJVMHome.bundle/"
+cp "$reference_dir/LICENSE" "$vendor/Yingxia-LICENSE.txt"
+cp "$reference_dir/Docs/THIRD_PARTY_NOTICES.md" "$vendor/Yingxia-THIRD_PARTY_NOTICES.md"
+printf '%s\n' "$target" > "$vendor/target-platform.txt"
+
+test -s "$vendor/MarcoJVMHome.bundle/JavaHost/host.jar"
+test -s "$vendor/MarcoJVMHome.bundle/lib/lib/modules"
+test -s "$vendor/libMarcoJVM.a"
+rm -rf "$module_dir"
+mv "$stage" "$module_dir"
+echo 'Prepared the Yingxia-compatible Marco JVM native module.'

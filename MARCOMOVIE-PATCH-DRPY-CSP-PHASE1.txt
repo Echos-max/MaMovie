@@ -1,0 +1,40 @@
+MarcoMovie - Drpy / CSP 第一轮增量补丁
+
+一、覆盖文件
+将 ZIP 内文件按原目录结构覆盖到 MarcoMovie 项目根目录。
+
+本补丁修改/新增：
+- package.json
+- SOURCE_SYSTEM_ROADMAP.md
+- src/app/source-diagnostics.tsx
+- src/services/source-adapters.ts
+- src/services/source-capabilities.ts
+- src/services/source-adapters/drpy-adapter.ts（新增）
+- src/services/source-adapters/csp-adapter.ts（新增）
+- src/services/source-adapters/csp-port-registry.ts（新增）
+- .development-tests/phase-5-drpy-adapter.test.cjs（新增）
+- .development-tests/phase-5-csp-port-registry.test.cjs（新增）
+- .development-tests/phase-5-special-source-status.test.cjs
+
+二、安装/构建
+- 本补丁没有新增 npm 依赖。
+- 没有修改 Swift、C、Pod 或原生 Framework。
+- 不需要重新编译 iOS Development Build。
+- 覆盖完成后，停止并重新启动 Expo/Metro；建议清缓存启动：pnpm start --clear。
+
+三、开发边界
+- Drpy 当前是基于远程 ext 规则对象的 QuickJS 兼容子集，覆盖常见分类、列表、搜索、详情、剧集和直链 lazy 播放。
+- 当前没有执行完整 drpy2.min.js 引擎；不支持 ext 的静态 ESM import/export、任意 npm 依赖、完整 Cheerio、完整 Drpy helper 集。
+- CSP 已有按 csp_类名注册独立 iOS 移植实现的框架，但本补丁没有包含任何真实 CSP 类的移植实现。未移植类会显示“待接入”，不再误报为永久“不支持”。
+- Android JAR/DEX 不会在 iOS 上直接执行；需要具体类逐个移植。
+
+四、开发测试（项目安装依赖后执行）
+- pnpm test:drpy
+- pnpm test:csp-ports
+- pnpm test:source-special-types
+- pnpm test:javascript-spider
+- pnpm test:python-spider
+
+五、验证重点
+- 重新加载应用后，影视源诊断中的 CSP 项应从“不支持”变为“待接入”。这只代表移植框架已注册，不代表这些 CSP 源已经能运行。
+- 添加一个带远程 ext 规则地址的 Drpy 配置，先验证规则能否加载，再单独验证分类、搜索、详情和直链播放。

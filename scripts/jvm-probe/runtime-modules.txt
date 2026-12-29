@@ -1,0 +1,1 @@
+java.base,jdk.zipfs,java.logging,java.xml,jdk.charsets,jdk.unsupported

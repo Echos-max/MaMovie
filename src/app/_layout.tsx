@@ -1,0 +1,29 @@
+import { useState } from 'react';
+import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
+import { useColorScheme } from 'react-native';
+import { TabBarVisibilityContext } from '@/components/app-tabs';
+import '@/services/script-runtimes/jvm-runtime';
+
+
+export default function RootLayout() {
+  const colorScheme = useColorScheme();
+  const [isTabBarHidden, setIsTabBarHidden] = useState(false);
+
+  return (
+    <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
+      <TabBarVisibilityContext.Provider
+        value={{
+          isHidden: isTabBarHidden,
+          setIsHidden: setIsTabBarHidden,
+        }}
+      >
+        <StatusBar style="light" />
+        <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: '#090B10' } }}>
+          <Stack.Screen name="(tabs)" />
+          <Stack.Screen name="player" options={{ gestureEnabled: true, animation: 'slide_from_bottom' }} />
+        </Stack>
+      </TabBarVisibilityContext.Provider>
+    </ThemeProvider>
+  );
+}

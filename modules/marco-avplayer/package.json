@@ -1,0 +1,15 @@
+{
+  "name": "marco-avplayer",
+  "version": "1.0.0",
+  "description": "Native iOS AVPlayer module for Marco",
+  "main": "src/index.tsx",
+  "types": "src/index.tsx",
+  "peerDependencies": {
+    "expo": "*",
+    "react": "*",
+    "react-native": "*"
+  },
+  "devDependencies": {
+    "expo-modules-core": "~58.2.0"
+  }
+}
