@@ -1,0 +1,51 @@
+# EAS uses only this file when present. Keep the normal Git exclusions.
+node_modules/
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+.kotlin/
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+.metro-health-check*
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+.DS_Store
+*.pem
+.env*.local
+*.tsbuildinfo
+example
+/ios
+/android
+/modules/marco-jvm/*.json
+/modules/marco-jvm/ios/Marco*
+/modules/marco-jvm/ios/vendor/
+/modules/marco-avplayer/ios/vendor/mpv/
+/modules/marco-cpython/ios/vendor/testbed/
+/modules/.marco-jvm.*/
+/build/jvm-link-probe/
+.env
+.env.*
+!.env.example
+.pnpm-patches/
+.expo-patches/
+marco-ios-runtime-lab/
+.development-backups/
+.dependency-backup-*/
+package-lock.json*.bak
+package.json*.bak
+
+# Keep the device archive small enough for reliable upload.
+/.development-tests/
+# Keep Python device slices. Omit simulator binaries and the root test/stdlib mirror,
+# which are not the xcframework slices linked into an iOS device build.
+/modules/marco-cpython/ios/vendor/Python.xcframework/lib/
+/modules/marco-cpython/ios/vendor/Python.xcframework/build/
+/modules/marco-cpython/ios/vendor/Python.xcframework/ios-arm64_x86_64-simulator/Python.framework/Python
+/modules/marco-cpython/ios/vendor/Python.xcframework/ios-arm64_x86_64-simulator/**/*.dylib
+/modules/marco-cpython/ios/vendor/Python.xcframework/ios-arm64_x86_64-simulator/**/*.so
