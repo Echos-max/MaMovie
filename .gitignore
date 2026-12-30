@@ -47,6 +47,8 @@ example
 /modules/marco-jvm/ios/Marco*
 /modules/marco-jvm/ios/vendor/
 /modules/marco-avplayer/ios/vendor/mpv/
+/modules/marco-avplayer/ios/vendor/node/
+/modules/marco-avplayer/ios/vendor/.node-*/
 /modules/marco-cpython/ios/vendor/testbed/
 /modules/.marco-jvm.*/
 /build/jvm-link-probe/

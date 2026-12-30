@@ -1,6 +1,6 @@
 {
   "platforms": ["apple"],
   "apple": {
-    "modules": ["MarcoAVPlayerModule", "MarcoRoutePickerModule"]
+    "modules": ["MarcoAVPlayerModule", "MarcoRoutePickerModule", "MarcoWebMediaModule", "MarcoCatPawModule"]
   }
 }

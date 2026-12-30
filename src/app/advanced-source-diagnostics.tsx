@@ -51,6 +51,7 @@ function adapterLabel(adapterId: string): string {
     switch (adapterId) {
         case 'tvbox-http': return 'TVBox HTTP API';
         case 'javascript': return 'JavaScript Spider / QuickJS';
+        case 'catpaw': return 'CatPawOpen / Node';
         case 'drpy': return 'Drpy 规则子集 / QuickJS（基础兼容）';
         case 'python': return 'Python Spider / CPython';
         case 'cjys': return '初见影视专用适配器';

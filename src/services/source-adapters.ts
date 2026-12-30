@@ -9,6 +9,7 @@ import { javascriptSpiderAdapter, javascriptSpiderRuntimeAvailable } from './sou
 import { pythonSpiderAdapter } from './source-adapters/python-spider-adapter';
 import { drpyAdapter } from './source-adapters/drpy-adapter';
 import { cspAdapter, setCspScriptRuntimeProbe } from './source-adapters/csp-adapter';
+import { catPawAdapter } from './source-adapters/catpaw-adapter';
 
 setCspScriptRuntimeProbe(javascriptSpiderRuntimeAvailable);
 
@@ -38,3 +39,4 @@ registerSourceAdapter(javascriptSpiderAdapter);
 registerSourceAdapter(pythonSpiderAdapter);
 registerSourceAdapter(drpyAdapter);
 registerSourceAdapter(cspAdapter);
+registerSourceAdapter(catPawAdapter);

@@ -1,4 +1,4 @@
-import { mediaResult, playbackPayload } from './playback-payload';
+import { resolveVodPayload } from './vod-playback-resolver';
 import { readMovieAliases, readMovieFields } from '../movie-identity';
 import { downloadSpiderScript } from './script-download';
 import { sourceCategories, categoryAliases } from './source-categories';
@@ -763,10 +763,6 @@ function listHasMore(result: unknown, page: number, pageSize: number, count: num
   return count >= pageSize;
 }
 
-function normalizePlayback(value: unknown, source: MovieSourceRecord, baseUrl: string): PlaybackResult {
-  return mediaResult(playbackPayload(value, baseUrl), configuredHeaders(source));
-}
-
 function hasRemoteDrpyScripts(source: MovieSourceRecord): boolean {
   if (source.local_script_text) return true;
   const ext = getExtPath(source);
@@ -876,6 +872,6 @@ export const drpyAdapter: MovieSourceAdapter = {
   async getPlayback(source, episode): Promise<PlaybackResult> {
     const rule = await loadDrpyScripts(source);
     const result = await withDrpy(source, (invoke) => invoke('playback', [episode.url, episode.lineName ?? episode.lineId ?? '']));
-    return normalizePlayback(result, source, rule.ruleUrl.toString());
+    return resolveVodPayload(result, source, episode, rule.ruleUrl, configuredHeaders(source));
   },
 };

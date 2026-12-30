@@ -43,7 +43,7 @@ const adapter = () => sharedOperations ??= loadOperations().catch(error => {
   throw error;
 });
 
-export function bundledCspPort(source: MovieSourceRecord): CspPortAdapter | undefined {
+export function bundledCspPort(source: MovieSourceRecord): Required<CspPortAdapter> | undefined {
   const state = pluginState(source);
   const preparable = isCspPluginPreparable(source);
   if (!state && !preparable) return;

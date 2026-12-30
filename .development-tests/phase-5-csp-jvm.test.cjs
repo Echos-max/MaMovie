@@ -64,6 +64,15 @@ async function main() {
   const playback = await cspAdapter.getPlayback(source, detail.episodes[0]);
   assert.equal(playback.url, 'https://example.test/video.mp4');
   assert.equal(playback.headers.Referer, origin);
+  const savedItem = { ...catalog.items[0], id: 'marco:jvm:fixture' };
+  const pinnedSource = { ...source, csp_route: 'jvm' };
+  const taggedDetail = await cspAdapter.getDetail(pinnedSource, savedItem);
+  assert.equal(taggedDetail.id, savedItem.id);
+  assert.deepEqual(calls.at(-1).at(-1), ['fixture']);
+  assert.match(taggedDetail.episodes[0].id, /^marco:jvm:/);
+  assert.equal((await cspAdapter.getPlayback(pinnedSource, taggedDetail.episodes[0])).url, playback.url);
+  await assert.rejects(cspAdapter.getDetail({ ...source, csp_route: 'gateway' }, savedItem), /重新打开影片/);
+
   const { pluginTarget, pluginState, inspectCspPlugin, enableCspPlugin, matchingBindings, revokeCspPlugin,
     prepareCspPlugins,
     asCspSource }=require('../src/services/source-adapters/csp-jvm-plugins.ts');

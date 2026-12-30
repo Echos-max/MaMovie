@@ -1,4 +1,4 @@
-import { mediaResult, playbackPayload } from './playback-payload';
+import { resolveVodPayload } from './vod-playback-resolver';
 import { pythonHtml } from './python-html';
 import { readMovieAliases, readMovieFields } from '../movie-identity';
 import { downloadSpiderScript } from './script-download';
@@ -773,9 +773,8 @@ export const pythonSpiderAdapter: MovieSourceAdapter = {
       } catch {
         throw new Error('Python Spider 返回的播放地址不是有效的 HTTP/HTTPS URL。');
       }
-      const headers = configuredHeaders(source);
-      return { url: url.toString(), headers: Object.keys(headers).length ? headers : undefined };
+      return resolveVodPayload(url.href, source, episode, undefined, configuredHeaders(source));
     }
-    return mediaResult(playbackPayload(result, scriptUrlCache.get(source)), configuredHeaders(source));
+    return resolveVodPayload(result, source, episode, scriptUrlCache.get(source), configuredHeaders(source));
   },
 };

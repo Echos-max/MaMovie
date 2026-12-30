@@ -10,6 +10,8 @@ import {
 import { detectTvBoxVodType } from './source-adapters/tvbox-http-adapter';
 import { resolveSourceHttpUrl } from './source-http-url';
 import { downloadSpiderScript } from './source-adapters/script-download';
+import { readPlaybackAdHosts, readPlaybackRules, readTvBoxParseServices } from './source-adapters/parse-services';
+import { catPawBundleRevision, catPawSitePath, invokeCatPaw } from './script-runtimes/catpaw-runtime';
 import { parseConfigJson } from './config-json';
 import { readDepot } from './subscription-depot';
 import { asCatalogConfig } from './jvm-catalog';
@@ -123,10 +125,36 @@ function extractConfigText(bytes: Uint8Array): string {
   throw new Error('无法识别订阅格式。支持 TVBox 配置（含 2423...2324 加密、gzip）、JSON/XML 点播接口和远程 JS/Python Spider。');
 }
 
-async function validateRemoteSpiderUrl(url: URL): Promise<void> {
-  await downloadSpiderScript(url, {
+async function validateRemoteSpiderUrl(url: URL) {
+  return downloadSpiderScript(url, {
     Accept: 'application/javascript, text/javascript, text/x-python, text/plain, */*',
   }, '远程 Spider', MAX_REMOTE_SCRIPT_SIZE, REQUEST_TIMEOUT_MS);
+}
+
+async function readCatPawSubscription(bundle: URL, origin: URL): Promise<ParsedTvBoxConfig> {
+  const response = await invokeCatPaw(bundle.href, origin.href, { operation: 'config' });
+  const revision = isRecord(response) ? catPawBundleRevision(response.marcoBundleRevision) : undefined;
+  const video = isRecord(response) && isRecord(response.video) ? response.video : null;
+  if (!video || !Array.isArray(video.sites)) throw new Error('CatPawOpen 未返回点播配置。');
+  const isConfigEntry = (entry: Record<string, unknown>) =>
+    /配置中心|配置管理|config[\s_-]*center|^settings$/i.test(String(entry.key ?? '')) ||
+    /配置中心|配置管理|config[\s_-]*center|^settings$/i.test(String(entry.name ?? ''));
+  const settings = video.sites.flatMap(entry => {
+    if (!isRecord(entry) || Number(entry.type) !== 3 || !isConfigEntry(entry)) return [];
+    const path = catPawSitePath(entry.api);
+    return path ? [path] : [];
+  })[0];
+  const sites = video.sites.flatMap(entry => {
+    if (!isRecord(entry) || Number(entry.type) !== 3) return [];
+    const path = catPawSitePath(entry.api);
+    if (!path) return [];
+    const key = readString(entry.key) ?? path;
+    const name = readString(entry.name) ?? key;
+    if (isConfigEntry(entry) || isExcludedSource(key, name, path) || /(?:网盘|直播|音乐|听书|CloudDrive)/i.test(key + name)) return [];
+    return [{ ...entry, key, name, api: bundle.href, catPawOpen: path, catPawRevision: revision, catPawSettings: settings }];
+  });
+  if (!sites.length) throw new Error('CatPawOpen 未提供可导入的点播源。');
+  return parseTvBoxConfig({ name: readString(video.name) ?? bundle.hostname, sites, parses: video.parses, ads: video.ads, rules: video.rules }, origin.href);
 }
 
 function parseRemoteSpiderUrl(url: URL): ParsedTvBoxConfig | null {
@@ -230,7 +258,7 @@ export function parseTvBoxConfig(input: unknown, originUrl: string | null = null
 
     usedKeys.add(siteKey);
 
-    const apiKind = identifyApiKind(api, originalKey, item.ext);
+    const apiKind = catPawSitePath(item.catPawOpen) ? 'catpaw' : identifyApiKind(api, originalKey, item.ext);
     sites.push({
       siteKey,
       name,
@@ -267,6 +295,9 @@ export function parseTvBoxConfig(input: unknown, originUrl: string | null = null
     sites,
     yingxiaPorts,
     configOriginUrl: originUrl,
+    parseServices: readTvBoxParseServices(configRoot.parses ?? input.parses, originUrl ?? undefined),
+    playbackAdHosts: readPlaybackAdHosts(configRoot.ads ?? input.ads),
+    playbackRules: readPlaybackRules(configRoot.rules ?? input.rules),
   };
 }
 
@@ -323,9 +354,16 @@ export async function fetchAndParseTvBoxConfig(
     }, cctvLibraryUrl);
   }
 
+  if (/\.js\.md5$/i.test(parsedUrl.pathname)) {
+    return readCatPawSubscription(parsedUrl, parsedUrl);
+  }
+
   const directScript = parseRemoteSpiderUrl(parsedUrl);
   if (directScript) {
-    await validateRemoteSpiderUrl(parsedUrl);
+    const downloaded = await validateRemoteSpiderUrl(parsedUrl);
+    if (directScript.sites[0].apiKind === 'javascript' && downloaded.script.includes('catServerFactory')) {
+      return readCatPawSubscription(downloaded.url, parsedUrl);
+    }
     return directScript;
   }
 

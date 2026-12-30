@@ -1,5 +1,5 @@
 import { forwardedSiteHeaders, requestT4 } from './t4-request';
-import { mediaResult, playbackPayload } from './playback-payload';
+import { isVodMediaUrl, resolveVodPayload } from './vod-playback-resolver';
 import { sourceCategories, categoryAliases } from './source-categories';
 import { spiderFilters } from './spider-filters';
 import { SourceCache } from './source-cache';
@@ -709,17 +709,6 @@ async function requestCatalogPayload(
   return payload;
 }
 
-function isDirectMediaUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
-    return /\.(?:m3u8|mp4|m4v|mov|mpd|ts|mkv|webm)(?:$|\/)/i.test(url.pathname) ||
-      /(?:^|[?&])format=(?:m3u8|mp4|hls)(?:&|$)/i.test(url.search);
-  } catch {
-    return false;
-  }
-}
-
 export const tvboxHttpAdapter: MovieSourceAdapter = {
   id: 'tvbox-http',
 
@@ -877,11 +866,11 @@ export const tvboxHttpAdapter: MovieSourceAdapter = {
   async getPlayback(source, episode): Promise<PlaybackResult> {
     const headers = buildRequestHeaders(source);
     const endpoint = resolveApiUrl(source);
+    const playbackRequestHeaders = (url: string) => forwardedSiteHeaders(headers, endpoint, resolveSourceHttpUrl(url));
     if (standardT4(source)) {
       if (!episode.url.trim()) throw new Error('T4 分集缺少播放 ID。');
       const payload = await client.request(source, { play: episode.url, flag: episode.lineName ?? '' });
-      return mediaResult(playbackPayload(payload, endpoint), url =>
-        forwardedSiteHeaders(headers, endpoint, resolveSourceHttpUrl(url)));
+      return resolveVodPayload(payload, source, episode, endpoint, playbackRequestHeaders);
     }
     let url: URL;
     try {
@@ -894,7 +883,7 @@ export const tvboxHttpAdapter: MovieSourceAdapter = {
       throw new Error(`当前播放器不支持此播放协议：${url.protocol}`);
     }
 
-    if (getHttpSiteType(source) === 4 && !isDirectMediaUrl(url.toString())) {
+    if (getHttpSiteType(source) === 4 && !isVodMediaUrl(url)) {
       const params: Record<string, string> = {
         play: episode.url,
         flag: episode.lineName ?? '',
@@ -903,13 +892,9 @@ export const tvboxHttpAdapter: MovieSourceAdapter = {
       if (ext) params.ext = encodeBase64Utf8(ext);
 
       const payload = await client.request(source, params);
-      return mediaResult(playbackPayload(payload, endpoint), url =>
-        forwardedSiteHeaders(headers, endpoint, resolveSourceHttpUrl(url)));
+      return resolveVodPayload(payload, source, episode, endpoint, playbackRequestHeaders);
     }
 
-    return {
-      url: url.toString(),
-      headers: forwardedSiteHeaders(headers, endpoint, url),
-    };
+    return resolveVodPayload(url.href, source, episode, endpoint, playbackRequestHeaders);
   },
 };

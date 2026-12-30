@@ -14,6 +14,8 @@ import type {
 import { getSourceAdapter } from './source-adapters';
 import { getSourceRuntimeInfo } from './source-capabilities';
 import { effectiveScriptSource } from './script-extension-config';
+import { sourceParseServices } from './source-adapters/parse-services';
+import { resolveVodPage, vodWebProbeAvailable } from './source-adapters/vod-playback-resolver';
 
 export type SourceAdapterErrorCode =
   | 'ADAPTER_NOT_FOUND'
@@ -111,7 +113,12 @@ export async function getSourcePlayback(
     );
   }
   const playback = await adapter.getPlayback(config, episode);
-  if (playback.kind === 'web-page') throw new Error('该线路只提供网页，无法在应用内播放。');
+  if (playback.kind === 'web-page') {
+    const media = vodWebProbeAvailable() || sourceParseServices(config).length
+      ? await resolveVodPage(config, episode, playback.url) : undefined;
+    if (media) return media;
+    throw new Error('该线路只提供网页，无法在应用内播放。');
+  }
   return playback;
 }
 

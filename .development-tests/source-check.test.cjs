@@ -8,12 +8,19 @@ require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileMo
 ).outputText, filename);
 
 const runtime = {};
+const inspected = [];
 const oldLoad = Module._load;
 Module._load = function(request,...rest) {
   if(request === './source-adapter-runtime') return runtime;
+  if(request === './source-capabilities') return { getSourceRuntimeInfo(source) {
+    inspected.push(source);
+    const status = source.api_kind === 'csp-plugin' ? 'pending' : 'supported';
+    return { capabilities: Object.fromEntries(['catalog','detail','search','playback'].map(key => [key, {status}])) };
+  } };
   return oldLoad.call(this, request,...rest);
 };
 const {checkSource, describeCheckError} = require('../src/services/source-check.ts');
+const {checkSubscriptionBeforeImport} = require('../src/services/subscription-preflight.ts');
 Module._load = oldLoad;
 
 async function main() {
@@ -42,6 +49,22 @@ async function main() {
   assert.equal(JSON.stringify(verified).includes('private'),false);
   assert.equal(steps[0].details.length,0);
   assert(verified.details.some(value=>value.includes('第2集 · HLS')));
+  const makeSite = (siteKey, apiKind, api) => ({
+    siteKey, name: siteKey, apiKind, api, searchable: true, quickSearch: false, filterable: true, raw: {}, ext: null,
+  });
+  const config = {name: '待导入', configOriginUrl: 'https://box.example.test/sub.json', sites: [
+    makeSite('http-site', 'http-api', 'https://feed.example.test/vod'),
+    makeSite('csp-site', 'csp-plugin', 'csp_Example'),
+  ]};
+  const outcomes = new Map();
+  await checkSubscriptionBeforeImport(config, () => true, (index, result) => outcomes.set(index, result));
+  assert.equal(outcomes.get(0).status, 'media');
+  assert.equal(outcomes.get(1).status, 'skipped');
+  assert.equal(inspected[0].subscription_config_origin_url, config.configOriginUrl);
+  assert.equal(inspected[1].csp_route, 'builtin');
+  assert(inspected.every(source => source.id < 0));
+  assert.notEqual(inspected[0].id, inspected[1].id);
+  await checkSubscriptionBeforeImport(config, () => false, () => assert.fail('Unexpected preflight result after dismissal'));
   runtime.getSourcePlayback=async()=>({kind:'web-page',url:'https://example.test/watch'});
   runtime.searchSourceMovies=async()=>{throw new Error('HTTP 401 https://example.test/watch?token=SECRET')};
   const web=await checkSource(entry,controls);

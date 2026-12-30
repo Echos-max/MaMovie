@@ -2,7 +2,9 @@ import { getDatabase } from './database';
 import { normalizeSubscriptionUrl } from './subscription-url';
 import { readScriptOverride, validateScriptExtension, type ScriptOverride } from './script-extension-config';
 import { fetchAndParseTvBoxConfig, parseLocalTvBoxConfig } from './subscription-parser';
+import { playbackSettingsJson } from './source-adapters/parse-services';
 import { SubscriptionDepot, type DepotEntry } from './subscription-depot';
+import type { SubscriptionRefreshMode } from './subscription-refresh';
 import { prepareCspPlugins, revokeCspPlugin } from './source-adapters/csp-jvm-plugins';
 import type {
   AddSubscriptionInput,
@@ -134,7 +136,7 @@ async function getSubscriptionById(
     `SELECT
       id, name, url, enabled, status, source_count, sort_order,
       created_at, updated_at, last_synced_at, last_error,
-      yingxia_ports_json, config_origin_url
+      yingxia_ports_json, config_origin_url, parse_services_json
     FROM subscriptions
     WHERE id = ?`,
     id,
@@ -143,21 +145,32 @@ async function getSubscriptionById(
 
 export async function addSubscription(
   input: AddSubscriptionInput,
+  review?: SubscriptionImportReview,
 ): Promise<SubscriptionRecord> {
   const url = normalizeSubscriptionUrl(input.url);
-  return insertSubscription(url, input.name, () => fetchAndParseTvBoxConfig(url));
+  return insertSubscription(url, input.name, () => fetchAndParseTvBoxConfig(url), undefined, review);
 }
 
-export async function importDepotEntries(entries: DepotEntry[], onProgress?: (count: number) => void) {
+export type SubscriptionImportReview = (
+  config: ParsedTvBoxConfig, name: string, script?: ScriptOverride,
+) => Promise<boolean>;
+
+export class SubscriptionImportCancelled extends Error {}
+
+export async function importDepotEntries(
+  entries: DepotEntry[], onProgress?: (count: number) => void, review?: SubscriptionImportReview,
+) {
   const existing = new Set((await listSubscriptions()).map(record => record.url));
   const report = {
     added: [] as SubscriptionRecord[],
     skipped: 0,
+    cancelled: 0,
     failed: [] as { entry: DepotEntry; error: string }[],
     nested: [] as DepotEntry[],
   };
   const seen = new Set<string>();
   const nested = new Map<string, DepotEntry>();
+  let processed = 0;
   // Process in the order chosen by the user, keeping each child transactional.
   for (const entry of entries) {
     if (existing.has(entry.url) || seen.has(entry.url)) {
@@ -165,26 +178,30 @@ export async function importDepotEntries(entries: DepotEntry[], onProgress?: (co
     } else {
       seen.add(entry.url);
       try {
-        report.added.push(await addSubscription(entry));
+        report.added.push(await addSubscription(entry, review));
       } catch (error) {
-        if (error instanceof SubscriptionDepot) {
+        if (error instanceof SubscriptionImportCancelled) {
+          report.cancelled++;
+        } else if (error instanceof SubscriptionDepot) {
           for (const next of error.entries) nested.set(next.url, next);
         } else {
           report.failed.push({ entry, error: error instanceof Error ? error.message : '导入失败' });
         }
       }
     }
-    onProgress?.(seen.size + report.skipped);
+    onProgress?.(++processed);
   }
   report.nested = [...nested.values()].filter(item => !seen.has(item.url) && !existing.has(item.url));
   return report;
 }
 
-export async function addLocalSubscription(file: { name: string; bytes: Uint8Array }, name?: string): Promise<SubscriptionRecord> {
+export async function addLocalSubscription(
+  file: { name: string; bytes: Uint8Array }, name?: string, review?: SubscriptionImportReview,
+): Promise<SubscriptionRecord> {
   const fileName = file.name.trim();
   if (!fileName) throw new Error('找不到订阅文件名。');
   const url = localSubscriptionPrefix + encodeURIComponent(fileName.normalize('NFC'));
-  return insertSubscription(url, name, async () => parseLocalTvBoxConfig(file.bytes));
+  return insertSubscription(url, name, async () => parseLocalTvBoxConfig(file.bytes), undefined, review);
 }
 
 type LocalScriptFile = NonNullable<ScriptOverride['localFile']>;
@@ -199,7 +216,9 @@ function localScriptOverride(file: LocalScriptFile, existing?: ScriptOverride): 
   };
 }
 
-export async function addLocalScriptSubscription(file: LocalScriptFile, name?: string): Promise<SubscriptionRecord> {
+export async function addLocalScriptSubscription(
+  file: LocalScriptFile, name?: string, review?: SubscriptionImportReview,
+): Promise<SubscriptionRecord> {
   const override = localScriptOverride(file);
   const displayName = file.name.replace(/\.(?:js|mjs|cjs|py)$/i, '');
   const url = localScriptPrefix + encodeURIComponent(file.name.normalize('NFC'));
@@ -212,7 +231,7 @@ export async function addLocalScriptSubscription(file: LocalScriptFile, name?: s
       apiKind: 'external-code', searchable: true, quickSearch: true, filterable: true, ext: null,
       raw: { key: localScriptKey, name: displayName },
     }],
-  }), override);
+  }), override, review);
 }
 
 export async function replaceLocalScriptSubscription(id: number, file: LocalScriptFile): Promise<void> {
@@ -237,6 +256,7 @@ async function insertSubscription(
   requestedName: string | undefined,
   readConfig: () => Promise<ParsedTvBoxConfig>,
   localScript?: ScriptOverride,
+  review?: SubscriptionImportReview,
 ): Promise<SubscriptionRecord> {
   const urlKey = url;
   const fileName = localSubscriptionFileName(url);
@@ -260,6 +280,7 @@ async function insertSubscription(
 
   const config = await readConfig();
   const name = requestedName?.trim() || config.name || fileName?.replace(/\.json$/i, '') || getDefaultName(url);
+  if (review && !await review(config, name, localScript)) throw new SubscriptionImportCancelled('已取消导入。');
   const timestamp = now();
   let subscriptionId = 0;
 
@@ -288,8 +309,8 @@ async function insertSubscription(
         `INSERT INTO subscriptions (
           name, url, url_key, enabled, status, source_count,
           sort_order, created_at, updated_at, last_synced_at,
-          yingxia_ports_json, config_origin_url
-        ) VALUES (?, ?, ?, 1, 'ready', ?, ?, ?, ?, ?, ?, ?)`,
+          yingxia_ports_json, config_origin_url, parse_services_json
+        ) VALUES (?, ?, ?, 1, 'ready', ?, ?, ?, ?, ?, ?, ?, ?)`,
         name,
         url,
         urlKey,
@@ -300,6 +321,7 @@ async function insertSubscription(
         timestamp,
         JSON.stringify(config.yingxiaPorts ?? {}),
         config.configOriginUrl ?? (fileName ? null : url),
+        playbackSettingsJson(config),
       );
 
       subscriptionId = result.lastInsertRowId;
@@ -339,7 +361,7 @@ export async function listSubscriptions(): Promise<SubscriptionRecord[]> {
     `SELECT
       id, name, url, enabled, status, source_count, sort_order,
       created_at, updated_at, last_synced_at, last_error,
-      yingxia_ports_json, config_origin_url
+      yingxia_ports_json, config_origin_url, parse_services_json
     FROM subscriptions
     ORDER BY sort_order ASC, created_at DESC`,
   );
@@ -355,7 +377,8 @@ export async function listMovieSources(
       `SELECT movie_sources.*,
               subscriptions.last_synced_at AS subscription_synced_at,
               subscriptions.yingxia_ports_json AS subscription_yingxia_ports_json,
-              subscriptions.config_origin_url AS subscription_config_origin_url
+              subscriptions.config_origin_url AS subscription_config_origin_url,
+              subscriptions.parse_services_json AS subscription_parse_services_json
        FROM movie_sources
        INNER JOIN subscriptions ON subscriptions.id = movie_sources.subscription_id
        WHERE movie_sources.subscription_id = ?
@@ -368,7 +391,8 @@ export async function listMovieSources(
     `SELECT movie_sources.*,
             subscriptions.last_synced_at AS subscription_synced_at,
             subscriptions.yingxia_ports_json AS subscription_yingxia_ports_json,
-            subscriptions.config_origin_url AS subscription_config_origin_url
+            subscriptions.config_origin_url AS subscription_config_origin_url,
+            subscriptions.parse_services_json AS subscription_parse_services_json
      FROM movie_sources
      INNER JOIN subscriptions ON subscriptions.id = movie_sources.subscription_id
      ORDER BY subscriptions.sort_order ASC, movie_sources.subscription_id ASC, movie_sources.sort_order ASC`,
@@ -522,7 +546,8 @@ export async function editSubscription(input: {
                last_synced_at = ?,
                last_error = NULL,
                yingxia_ports_json = ?,
-               config_origin_url = ?
+               config_origin_url = ?,
+               parse_services_json = ?
            WHERE id = ?`,
           name,
           url,
@@ -532,6 +557,7 @@ export async function editSubscription(input: {
           timestamp,
           JSON.stringify(config.yingxiaPorts ?? {}),
           config.configOriginUrl ?? url,
+          playbackSettingsJson(config),
           input.id,
         );
 
@@ -577,8 +603,9 @@ export async function replaceLocalSubscription(id: number, bytes: Uint8Array): P
     const timestamp = now();
     await database.runAsync(
       `UPDATE subscriptions SET status = 'ready', source_count = ?, updated_at = ?, last_synced_at = ?,
-       last_error = NULL, yingxia_ports_json = ?, config_origin_url = ? WHERE id = ?`,
-      config.sites.length, timestamp, timestamp, JSON.stringify(config.yingxiaPorts), config.configOriginUrl, id,
+       last_error = NULL, yingxia_ports_json = ?, config_origin_url = ?, parse_services_json = ? WHERE id = ?`,
+      config.sites.length, timestamp, timestamp, JSON.stringify(config.yingxiaPorts), config.configOriginUrl,
+      playbackSettingsJson(config), id,
     );
   });
   const saved = await getSubscriptionById(id);
@@ -636,7 +663,8 @@ async function performRefresh(
              last_synced_at = ?,
              last_error = NULL,
              yingxia_ports_json = ?,
-             config_origin_url = ?
+             config_origin_url = ?,
+             parse_services_json = ?
          WHERE id = ?`,
         name,
         config.sites.length,
@@ -644,6 +672,7 @@ async function performRefresh(
         timestamp,
         JSON.stringify(config.yingxiaPorts ?? {}),
         config.configOriginUrl ?? existing.url,
+        playbackSettingsJson(config),
         id,
       );
     });
@@ -682,12 +711,23 @@ export interface RefreshAllSubscriptionsResult {
   localSkipped: number;
 }
 
+export async function saveSubscriptionRefreshMode(mode: SubscriptionRefreshMode): Promise<void> {
+  const database = await getDatabase();
+  await transaction(database, async () => {
+    await database.runAsync(`INSERT INTO subscription_preferences (id, refresh_mode) VALUES (1, ?)
+      ON CONFLICT(id) DO UPDATE SET refresh_mode = excluded.refresh_mode`, mode);
+  });
+}
+
 /** 顺序刷新全部订阅，避免同时向大量第三方配置站发起请求。 */
-export async function refreshAllSubscriptions(): Promise<RefreshAllSubscriptionsResult> {
+export async function refreshAllSubscriptions(
+  include: (subscription: SubscriptionRecord) => boolean = () => true,
+): Promise<RefreshAllSubscriptionsResult> {
   const subscriptions = await listSubscriptions();
   const result: RefreshAllSubscriptionsResult = { succeeded: [], failed: [], localSkipped: 0 };
 
   for (const subscription of subscriptions) {
+    if (!include(subscription)) continue;
     if (localSubscriptionFileName(subscription.url) !== null) {
       result.localSkipped += 1;
       continue;

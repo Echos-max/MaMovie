@@ -45,7 +45,14 @@ export function playbackPayload(value: unknown, base?: URL | string | null) {
   const nested = root.data ?? root.result;
   const data = { ...record(nested), ...root };
   const headers = playbackHeaders(data.header ?? data.headers);
-  const requiresWebParse = active(data.parse) || active(data.jx);
+  const agent = text(data['user-agent'] ?? data['User-Agent'] ?? data.ua);
+  if (agent) Object.assign(headers, playbackHeaders({ 'User-Agent': agent }));
+  const playerPrefix = text(data.playUrl ?? data.play_url);
+  const parser = /^(?:json|parse):/i.test(playerPrefix) ? playerPrefix : '';
+  const requiresWebParse = Boolean(parser) || active(data.parse) || active(data.jx);
+  const page = parser || (requiresWebParse && text(data.url) && playerPrefix)
+    ? (parser ? '' : playerPrefix) + text(data.url)
+    : text(data.url ?? data.v ?? data.value ?? data.playUrl ?? data.play_url ?? value);
   const variants: PlaybackVariant[] = [];
   const seen = new Set<string>();
   function visit(node: unknown, label = '', depth = 0, inherited = headers) {
@@ -93,7 +100,8 @@ export function playbackPayload(value: unknown, base?: URL | string | null) {
   if (typeof value === 'string' || Array.isArray(value)) visit(value);
   else if (data.url || data.v || data.value || data.playUrl || data.play_url || data.urls || data.values) visit(data);
   else visit(nested);
-  return { url: variants[0]?.url ?? null, headers: variants[0]?.headers ?? headers, requiresWebParse, variants };
+  return { url: variants[0]?.url ?? null, headers: variants[0]?.headers ?? headers,
+    requiresWebParse, variants, page, parser, detect: active(data.detect) };
 }
 
 export function mediaResult(payload: ReturnType<typeof playbackPayload>,

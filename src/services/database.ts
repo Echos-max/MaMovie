@@ -27,7 +27,8 @@ async function createDatabase(): Promise<Database> {
       last_synced_at TEXT,
       last_error TEXT,
       yingxia_ports_json TEXT,
-      config_origin_url TEXT
+      config_origin_url TEXT,
+      parse_services_json TEXT
     );
 
     CREATE TABLE IF NOT EXISTS movie_sources (
@@ -74,6 +75,11 @@ async function createDatabase(): Promise<Database> {
     CREATE TABLE IF NOT EXISTS player_preferences (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       settings TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS subscription_preferences (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      refresh_mode TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS recent_searches (
@@ -170,6 +176,10 @@ async function createDatabase(): Promise<Database> {
     await database.execAsync(
       'ALTER TABLE subscriptions ADD COLUMN config_origin_url TEXT',
     );
+  }
+
+  if (!columns.some((column) => column.name === 'parse_services_json')) {
+    await database.execAsync('ALTER TABLE subscriptions ADD COLUMN parse_services_json TEXT');
   }
 
   if (!columns.some((column) => column.name === 'sort_order')) {

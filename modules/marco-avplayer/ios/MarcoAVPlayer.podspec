@@ -20,10 +20,17 @@ Pod::Spec.new do |s|
 
   s.source_files = '*.{h,m,mm,swift,hpp,cpp}'
   s.public_header_files = 'MarcoMPVPlayback.h'
-  s.frameworks = 'AVFoundation', 'AVKit', 'CoreMedia', 'CoreVideo', 'QuartzCore'
+  s.frameworks = 'AVFoundation', 'AVKit', 'CoreMedia', 'CoreVideo', 'QuartzCore', 'WebKit'
+  s.resource_bundles = { 'MarcoCatPawHost' => 'CatPawHost/*' }
+  frameworks = []
   if File.exist?(File.join(__dir__, 'vendor/mpv/include/client.h'))
-    s.vendored_frameworks = 'vendor/mpv/*.xcframework'
+    frameworks << 'vendor/mpv/*.xcframework'
     s.resources = 'vendor/mpv/marco-media-ca.crt'
     s.preserve_paths = 'vendor/mpv/include/*.h'
   end
+  if File.exist?(File.join(__dir__, 'vendor/node/NodeMobile.xcframework/Info.plist'))
+    frameworks << 'vendor/node/NodeMobile.xcframework'
+    s.resource_bundles = { 'MarcoCatPawHost' => ['CatPawHost/*', 'vendor/node/LICENSE.node'] }
+  end
+  s.vendored_frameworks = frameworks unless frameworks.empty?
 end

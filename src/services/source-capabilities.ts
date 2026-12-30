@@ -43,6 +43,8 @@ function getAdapterUnavailableReason(adapterId: SourceAdapterId): {
         status: 'pending',
         reason: 'JavaScript Spider 适配器尚未注册，无法调用 QuickJS。',
       };
+    case 'catpaw':
+      return { status: 'pending', reason: 'CatPawOpen 点播适配器尚未注册。' };
     case 'drpy':
       return {
         status: 'pending',
@@ -97,6 +99,8 @@ export function resolveAdapterId(
       return 'csp';
     case 'javascript':
       return 'javascript';
+    case 'catpaw':
+      return 'catpaw';
     case 'drpy':
       return 'drpy';
     case 'python':

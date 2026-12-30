@@ -2,6 +2,7 @@ export type TvBoxApiKind =
   | 'csp-plugin'
   | 'http-api'
   | 'javascript'
+  | 'catpaw'
   | 'drpy'
   | 'python'
   | 'java-plugin'
@@ -30,6 +31,24 @@ export interface ParsedTvBoxConfig {
   yingxiaPorts: Record<string, string>;
   /** Final URL of the subscription response, used to resolve relative port URLs. */
   configOriginUrl: string | null;
+  parseServices?: TvBoxParseService[];
+  playbackAdHosts?: string[];
+  playbackRules?: TvBoxPlaybackRule[];
+}
+
+export interface TvBoxPlaybackRule {
+  hosts: string[];
+  include: string[];
+  exclude: string[];
+  playControls: string[];
+}
+
+export interface TvBoxParseService {
+  name: string;
+  type: number;
+  url: string;
+  flags: string[];
+  headers: Record<string, string>;
 }
 
 export interface AddSubscriptionInput {
@@ -51,6 +70,7 @@ export interface SubscriptionRecord {
   last_error: string | null;
   yingxia_ports_json?: string | null;
   config_origin_url?: string | null;
+  parse_services_json?: string | null;
 }
 
 export interface MovieSourceRecord {
@@ -71,6 +91,7 @@ export interface MovieSourceRecord {
   subscription_yingxia_ports_json?: string | null;
   subscription_synced_at?: string | null;
   subscription_config_origin_url?: string | null;
+  subscription_parse_services_json?: string | null;
   script_override_json?: string | null;
   script_override_revision?: number;
   local_script_text?: string;

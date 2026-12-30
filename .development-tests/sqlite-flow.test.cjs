@@ -30,7 +30,9 @@ Module._load = function (name,...rest) {
   if (name === 'expo-sqlite') return {openDatabaseAsync:async () => bridge};
   return load.call(this, name,...rest);
 };
-let config = {name:'提供者', sites:[{key:'site',api:'./vod',name:'源',type:1}]};
+let config = {name:'提供者', sites:[{key:'site',api:'./vod',name:'源',type:1}],
+  parses:[{name:'JSON',type:1,url:'../parse?url=',ext:{flag:['line-a']}}],
+  ads:['bad-cdn.example.test'], rules:[{hosts:['media.example.test'],regex:['/initial/stream']}]};
 let calls = 0;
 global.fetch = async () => {
   calls++;
@@ -39,20 +41,39 @@ global.fetch = async () => {
 };
 const db = require('../src/services/database.ts');
 const subs = require('../src/services/subscriptions.ts');
+const refresh = require('../src/services/subscription-refresh.ts');
+const { sourceParseServices, sourcePlaybackSettings } = require('../src/services/source-adapters/parse-services.ts');
 const { effectiveScriptSource, readScriptOverride, validateScriptExtension } = require('../src/services/script-extension-config.ts');
 const {adjacentEpisode,findEpisode} = require('../src/services/episode-navigation.ts');
+const {makeSubscriptionShareLink, readSubscriptionShareLink, subscriptionImportRoute} = require('../src/services/subscription-url.ts');
 async function main() {
   const input = {name:'我的订阅', url:'https://example.test/test#one'};
   const sub = await subs.addSubscription(input);
   await assert.rejects(subs.addSubscription({...input,url:'https://example.test/test#two'}),/已经/);
   const [site] = await subs.listMovieSources();
   assert.equal(site.api,'https://example.test/a/vod');
+  assert.deepEqual(sourceParseServices(site), [{name:'JSON',type:1,url:'https://example.test/parse?url=',flags:['line-a'],headers:{}}]);
+  assert.deepEqual(sourcePlaybackSettings(site).adHosts, ['bad-cdn.example.test']);
+  assert.deepEqual(sourcePlaybackSettings(site).rules[0].include, ['/initial/stream']);
+  assert.equal(await refresh.readSubscriptionRefreshMode(), 'off');
+  assert.equal(refresh.isSubscriptionRefreshDue(sub, 'launch', false, new Date()), false);
+  assert.equal(refresh.isSubscriptionRefreshDue(sub, 'launch', true, new Date()), true);
+  assert.equal(refresh.isSubscriptionRefreshDue({...sub, enabled:0}, 'launch', true, new Date()), false);
+  assert.equal(refresh.isSubscriptionRefreshDue({...sub,last_synced_at:new Date(2027,0,1,23,55).toISOString()},
+    'daily', false, new Date(2027,0,2,0,5)), true);
+  await subs.saveSubscriptionRefreshMode('weekly');
+  assert.equal(await refresh.readSubscriptionRefreshMode(), 'weekly');
   assert.equal((await db.getContinueWatching())[0].current_time,22);
   await subs.setMovieSourceName(site.id, '自定义');
+  config.ads = ['new-cdn.example.test'];
+  config.rules[0].regex = ['/refreshed/stream'];
   await Promise.all([subs.refreshSubscription(sub.id),subs.refreshSubscription(sub.id)]);
   assert.equal(calls,2);
   assert.equal((await subs.listSubscriptions())[0].name,'我的订阅');
-  assert.equal((await subs.listMovieSources())[0].name,'自定义');
+  const [refreshedSource] = await subs.listMovieSources();
+  assert.equal(refreshedSource.name,'自定义');
+  assert.deepEqual(sourcePlaybackSettings(refreshedSource).adHosts, ['new-cdn.example.test']);
+  assert.deepEqual(sourcePlaybackSettings(refreshedSource).rules[0].include, ['/refreshed/stream']);
   const progress = {sourceId:site.id,movieId:'A',movieTitle:'测试',episodeId:'1',episodeName:'上',
     lineId:'second',currentTime:33,duration:100, detailUrl:'https://example.test/detail'};
   await db.saveWatchProgress(progress);
@@ -77,7 +98,10 @@ async function main() {
   assert.equal((await db.getContinueWatching()).length,0);
   config = {sites:[]};
   await assert.rejects(subs.refreshSubscription(sub.id));
-  assert.equal((await subs.listMovieSources())[0].id,site.id);
+  const [unchanged] = await subs.listMovieSources();
+  assert.equal(unchanged.id,site.id);
+  assert.deepEqual(sourceParseServices(unchanged), sourceParseServices(site));
+  assert.deepEqual(sourcePlaybackSettings(unchanged), sourcePlaybackSettings(refreshedSource));
   const localConfig = (sites, origin) => Buffer.from(JSON.stringify({
     name: '本地配置', configOriginUrl: origin, sites,
   }), 'utf8');
@@ -282,6 +306,42 @@ async function main() {
   await reopened.clearWatchHistory();
   assert.equal((await reopened.listWatchHistory('all')).items.length,0);
   assert((await subs.listSubscriptions()).length>0);
+  const url = 'https://example.test/review.json?include=1&sort=2';
+  const share = makeSubscriptionShareLink(url, '剧集 & 电影');
+  assert.deepEqual(readSubscriptionShareLink(share), { url, name: '剧集 & 电影' });
+  const route = new URL(subscriptionImportRoute(share), 'https://router.example.test');
+  assert.equal(route.pathname, '/add-subscription');
+  assert.equal(route.searchParams.get('importUrl'), url);
+  assert.equal(route.searchParams.get('importName'), '剧集 & 电影');
+  assert.equal(subscriptionImportRoute('/import' + new URL(share).search), route.pathname + route.search);
+  assert.equal(readSubscriptionShareLink(share.replace('marcomovie:', 'yingxia:')).url, url);
+  assert.equal(readSubscriptionShareLink(share + '&url=https://other.example.test'), null);
+  assert.equal(readSubscriptionShareLink(share + '&type=subtitle'), null);
+  assert.equal(readSubscriptionShareLink('marcomovie://import?url=file:///tmp/test'), null);
+  assert.equal(readSubscriptionShareLink('marcomovie://import/other?url=' + encodeURIComponent(url)), null);
+  const initialCount = (await subs.listSubscriptions()).length;
+  const rejected = { name: '跳过预检', url: 'https://example.test/skip.json' };
+  const reject = async (config, name) => {
+    assert(config.sites.length > 0);
+    assert.equal(name, rejected.name);
+    assert.equal((await subs.listSubscriptions()).length, initialCount);
+    return false;
+  };
+  await assert.rejects(subs.addSubscription(rejected, reject), subs.SubscriptionImportCancelled);
+  assert.equal((await subs.listSubscriptions()).length, initialCount);
+  const progressUpdates = [];
+  const beforeReview = calls;
+  const reviewed = await subs.importDepotEntries([rejected, { name: '确认预检', url }], value => progressUpdates.push(value),
+    async (config, name) => {
+      if (name === rejected.name) return reject(config, name);
+      assert.equal((await subs.listSubscriptions()).length, initialCount);
+      return true;
+    });
+  assert.equal(reviewed.cancelled, 1);
+  assert.equal(reviewed.added.length, 1);
+  assert.equal(reviewed.added[0].url, url);
+  assert.deepEqual(progressUpdates, [1, 2]);
+  assert.equal(calls - beforeReview, 2);
   console.log('SQLite 实库测试通过，覆盖迁移、重复订阅、刷新、改名、分线路进度和重新初始化。');
 }
 main().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>sql.close());

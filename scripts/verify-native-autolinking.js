@@ -9,6 +9,8 @@ const pkg = require.resolve('expo-modules-autolinking/package.json',{paths:[requ
 const cli = path.resolve(path.dirname(pkg),require(pkg).bin['expo-modules-autolinking']);
 const wanted = [
   ['marco-avplayer','MarcoAVPlayer','MarcoAVPlayerModule'],
+  ['marco-avplayer','MarcoAVPlayer','MarcoWebMediaModule'],
+  ['marco-avplayer','MarcoAVPlayer','MarcoCatPawModule'],
   ['marco-cpython','MarcoCPython','MarcoCPythonModule'],
   ['marco-quickjs','MarcoQuickJS','MarcoQuickJSModule'],
 ];
@@ -25,7 +27,8 @@ for(const [name,pod,klass] of wanted){
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'marco-native-'));
 try{
   const target=path.join(tmp,'ExpoModulesProvider.swift');
-  run(['generate-modules-provider','--platform','apple','--target-platform','ios','--target',target,'--packages',...wanted.map(m=>m[0])]);
+  const packages = [...new Set(wanted.map(([name]) => name))];
+  run(['generate-modules-provider','--platform','apple','--target-platform','ios','--target',target,'--packages',...packages]);
   const content=fs.readFileSync(target,'utf8');
   for(const [,pod,klass] of wanted){
     assert.ok(content.includes(`import ${pod}`),`Provider missing import ${pod}`);
@@ -55,6 +58,6 @@ try{
     assert.equal(header.readUInt32LE(4), 0x0100000c, 'CPython device library is not ARM64');
   } finally { fs.closeSync(deviceBinary); }
   console.log('OK: CPython ARM64 Mach-O header, standard library, SSL extension, simulator binary and build utility present.');
-  console.log('OK: iOS ExpoModulesProvider includes all three local native modules.');
+  console.log('OK: iOS ExpoModulesProvider includes all requested native module classes.');
   console.log('Static configuration verified. This does NOT prove the installed iPhone binary contains the modules.');
 }finally{fs.rmSync(tmp,{recursive:true,force:true});}

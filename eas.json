@@ -7,6 +7,9 @@
     "development": {
       "developmentClient": true,
       "distribution": "internal",
+      "env": {
+        "MARCO_CATPAW_NODE": "1"
+      },
       "ios": {
         "simulator": false
       }

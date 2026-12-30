@@ -13,12 +13,15 @@ import {
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
+  Share,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { openBrowserAsync } from 'expo-web-browser';
 import { useFocusEffect, useRouter } from 'expo-router';
 import {
   editSubscription,
   listSubscriptions,
+  listMovieSources,
   localSubscriptionFileName,
   isLocalScriptSubscription,
   replaceLocalScriptSubscription,
@@ -27,10 +30,14 @@ import {
   moveSubscription,
   removeSubscription,
   refreshSubscription,
+  saveSubscriptionRefreshMode,
   setSubscriptionEnabled,
 } from '../../services/subscriptions';
-import type { SubscriptionRecord } from '../../types/subscription';
+import type { MovieSourceRecord, SubscriptionRecord } from '../../types/subscription';
 import { pickScriptFile, pickSubscriptionFile } from '../../services/subscription-file-picker';
+import { readSubscriptionRefreshMode, subscriptionRefreshModes, type SubscriptionRefreshMode } from '../../services/subscription-refresh';
+import { makeSubscriptionShareLink } from '../../services/subscription-url';
+import { catPawSettingsSite, resolveCatPawSettings } from '../../services/source-adapters/catpaw-adapter';
 
 export default function SettingsScreen() {
   const router = useRouter();
@@ -42,6 +49,31 @@ export default function SettingsScreen() {
   const [saving, setSaving] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [refreshingAll, setRefreshingAll] = useState(false);
+  const [autoRefresh, setAutoRefresh] = useState<SubscriptionRefreshMode>('off');
+  const [showRefreshModes, setShowRefreshModes] = useState(false);
+  const [settingsSource, setSettingsSource] = useState<MovieSourceRecord>();
+  const [openingSettings, setOpeningSettings] = useState(false);
+  const subscriptionId = selectedSubscription?.id;
+  const syncedAt = selectedSubscription?.last_synced_at;
+
+  React.useEffect(() => {
+    let active = true;
+    if (subscriptionId !== undefined) {
+      void listMovieSources(subscriptionId).then(sources => {
+        if (active) setSettingsSource(sources.find(source => catPawSettingsSite(source)));
+      }).catch(() => undefined);
+    }
+    return () => { active = false; };
+  }, [subscriptionId, syncedAt]);
+
+  const openSourceSettings = async () => {
+    if (!settingsSource || openingSettings) return;
+    setOpeningSettings(true);
+    try { await openBrowserAsync(await resolveCatPawSettings(settingsSource)); }
+    catch (error) {
+      Alert.alert('无法打开配置中心', error instanceof Error ? error.message : '请稍后重试。');
+    } finally { setOpeningSettings(false); }
+  };
 
   const refreshSubscriptions = useCallback(async () => {
     const records = await listSubscriptions();
@@ -71,6 +103,9 @@ export default function SettingsScreen() {
         .catch((error) => {
           console.error('读取订阅列表失败：', error);
         });
+      readSubscriptionRefreshMode().then(mode => {
+        if (active) setAutoRefresh(mode);
+      }).catch(() => console.warn('无法读取订阅自动刷新设置。'));
 
       return () => {
         active = false;
@@ -78,10 +113,30 @@ export default function SettingsScreen() {
     }, []),
   );
 
+  const selectRefreshMode = async (mode: SubscriptionRefreshMode) => {
+    setShowRefreshModes(false);
+    try {
+      await saveSubscriptionRefreshMode(mode);
+      setAutoRefresh(mode);
+    } catch {
+      Alert.alert('保存失败', '无法保存自动刷新周期。');
+    }
+  };
+
   const openSubscriptionManager = (subscription: SubscriptionRecord) => {
     setSelectedSubscription(subscription);
     setEditName(subscription.name);
     setEditUrl(subscription.url);
+  };
+
+  const shareSubscription = async () => {
+    if (!selectedSubscription) return;
+    try {
+      const message = makeSubscriptionShareLink(selectedSubscription.url, selectedSubscription.name);
+      await Share.share({ message });
+    } catch {
+      Alert.alert('无法分享订阅', '请检查订阅地址后重试。');
+    }
   };
 
   const closeSubscriptionManager = () => {
@@ -325,6 +380,34 @@ export default function SettingsScreen() {
           </View>
 
           <View style={styles.card}>
+            <TouchableOpacity
+              style={styles.row}
+              onPress={() => setShowRefreshModes(visible => !visible)}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: showRefreshModes }}
+            >
+              <View style={styles.rowLeft}>
+                <Ionicons name="time-outline" size={20} color="#4A90E2" />
+                <Text style={styles.rowText}>自动刷新</Text>
+              </View>
+              <View style={styles.rowRight}>
+                <Text style={styles.rowValue}>{subscriptionRefreshModes.find(([mode]) => mode === autoRefresh)?.[1]}</Text>
+                <Ionicons name={showRefreshModes ? 'chevron-up' : 'chevron-down'} size={18} color="#CCC" />
+              </View>
+            </TouchableOpacity>
+            {showRefreshModes && subscriptionRefreshModes.map(([mode, label]) => (
+              <TouchableOpacity
+                key={mode}
+                style={styles.row}
+                onPress={() => void selectRefreshMode(mode)}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: autoRefresh === mode }}
+              >
+                <Text style={styles.rowText}>{label}</Text>
+                {autoRefresh === mode && <Ionicons name="checkmark" size={18} color="#4A90E2" />}
+              </TouchableOpacity>
+            ))}
+            {subscriptions.length > 0 && <View style={styles.divider} />}
             {subscriptions.map((subscription) => (
               <React.Fragment key={subscription.id}>
                 <TouchableOpacity
@@ -504,6 +587,23 @@ export default function SettingsScreen() {
                       </>
                     )}
                   </TouchableOpacity>
+
+                  {!localFileName && <TouchableOpacity
+                    style={styles.refreshButton}
+                    disabled={saving || updating}
+                    onPress={shareSubscription}
+                  >
+                    <Ionicons name="share-outline" size={18} color="#4A90E2" />
+                    <Text style={styles.refreshButtonText}>分享订阅链接</Text>
+                  </TouchableOpacity>}
+                  {settingsSource?.subscription_id === selectedSubscription.id && <TouchableOpacity
+                    style={styles.refreshButton}
+                    disabled={saving || updating || openingSettings}
+                    onPress={openSourceSettings}
+                  >
+                    <Ionicons name="settings-outline" size={18} color="#4A90E2" />
+                    <Text style={styles.refreshButtonText}>{openingSettings ? '正在打开配置中心…' : 'CatPawOpen 配置中心'}</Text>
+                  </TouchableOpacity>}
 
                   <View style={styles.managerRow}>
                     <View style={styles.managerTextGroup}>

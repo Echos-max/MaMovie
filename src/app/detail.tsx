@@ -18,10 +18,11 @@ import {
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { findPlayableCatalog, resolveFallback, type ResolvedEpisode } from '@/services/playback-routing';
 import { rememberPlayback } from '@/services/playback-session';
+import { VodWebInteractionRequired } from '@/services/source-adapters/vod-playback-resolver';
 import { Ionicons } from '@expo/vector-icons';
 import { TabBarVisibilityContext } from '@/components/app-tabs';
 import { fetchMovieDetails, fetchVodMetadata, getPosterUrl, type TmdbVodMetadata } from '@/services/tmdb';
-import type { MovieDetail, MovieEpisode, MovieItem } from '@/types/source-adapter';
+import type { MovieDetail, MovieEpisode, MovieItem, PlaybackResult } from '@/types/source-adapter';
 import type { MovieSourceRecord } from '@/types/subscription';
 import { listMovieSourceRuntimeInfo } from '@/services/source-library';
 import {
@@ -105,7 +106,11 @@ export default function DetailScreen() {
 
     const [movie, setMovie] = useState<any>(null);
     const playbackRequest = React.useRef(0);
-    useEffect(() => () => { playbackRequest.current++; }, [sourceId, movieId]);
+    const webInteraction = React.useRef<AbortController | null>(null);
+    useEffect(() => () => {
+        playbackRequest.current++;
+        webInteraction.current?.abort();
+    }, [sourceId, movieId]);
     const [sourceDetail, setSourceDetail] = useState<MovieDetail | null>(null);
     const [effectiveDetailUrl, setEffectiveDetailUrl] = useState(routeDetailUrl);
     const [sourceRecord, setSourceRecord] = useState<MovieSourceRecord | null>(null);
@@ -464,7 +469,7 @@ export default function DetailScreen() {
         try {
             setPlaybackLoading(true);
             let route: ResolvedEpisode | undefined;
-            let playback;
+            let playback: PlaybackResult | undefined;
             try {
                 playback = await getSourcePlayback(sourceRecord, selectedEpisode);
             } catch (error) {
@@ -475,10 +480,24 @@ export default function DetailScreen() {
                     detailUrl: effectiveDetailUrl || null, posterUrl: sourceDetail.posterUrl, remarks: routeRemarks || null,
                 };
                 route = await resolveFallback(work, selectedEpisode, active, { source: sourceRecord, detail: sourceDetail });
-                if (!route) throw error;
-                playback = route.playback;
+                if (route) {
+                    playback = route.playback;
+                } else {
+                    if (!(error instanceof VodWebInteractionRequired) || !active()) throw error;
+                    const accepted = await new Promise<boolean>(resolve => {
+                        Alert.alert('在应用内操作播放页', `请在 ${error.host} 的播放页完成提示，再点击播放。`, [
+                            { text: '取消', style: 'cancel', onPress: () => resolve(false) },
+                            { text: '打开播放页', onPress: () => resolve(true) },
+                        ]);
+                    });
+                    if (!accepted || !active()) return;
+                    const controller = new AbortController();
+                    webInteraction.current = controller;
+                    try { playback = await error.open(controller.signal); }
+                    finally { if (webInteraction.current === controller) webInteraction.current = null; }
+                }
             }
-            if (!active()) return;
+            if (!active() || !playback) return;
             if (playback.kind === 'web-page') {
                 throw new Error('该线路没有提供应用内播放地址。');
             }

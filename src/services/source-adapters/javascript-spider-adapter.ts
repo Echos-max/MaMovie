@@ -1,4 +1,4 @@
-import { mediaResult, playbackPayload } from './playback-payload';
+import { resolveVodPayload } from './vod-playback-resolver';
 import { downloadSpiderScript } from './script-download';
 import { sourceCategories, categoryAliases } from './source-categories';
 import { quickJSHelpers, quickJSBundledHost } from './quickjs-helpers';
@@ -726,11 +726,10 @@ export function createCatVodOperations(
         } catch {
           throw new Error('JavaScript Spider 返回的播放地址不是有效的 HTTP/HTTPS URL。');
         }
-        const headers = configuredHeaders(source);
-        return { url: url.toString(), headers: Object.keys(headers).length ? headers : undefined };
+        return resolveVodPayload(url.href, source, episode, undefined, configuredHeaders(source));
       }
 
-      return mediaResult(playbackPayload(result, getBaseUrl(source)), configuredHeaders(source));
+      return resolveVodPayload(result, source, episode, getBaseUrl(source), configuredHeaders(source));
     },
   };
 }

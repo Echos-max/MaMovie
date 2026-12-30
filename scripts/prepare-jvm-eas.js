@@ -6,6 +6,10 @@ if (process.env.EAS_BUILD_PLATFORM === 'ios') {
   require('./prepare-ios-media')();
 }
 
+if (process.env.MARCO_CATPAW_NODE === '1' && process.env.EAS_BUILD_PLATFORM !== 'android') {
+  require('./prepare-ios-catpaw')();
+}
+
 if (process.env.MARCO_JVM_SMOKE === '1') {
   if (process.env.EAS_BUILD_PLATFORM && process.env.EAS_BUILD_PLATFORM !== 'ios') {
     throw new Error('The JVM smoke build targets iOS.');

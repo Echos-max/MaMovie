@@ -5,9 +5,10 @@ require.extensions['.tsx']=require.extensions['.ts']=(module,file)=>module._comp
     module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText,file);
 const {playbackForRoute}=require('../src/services/playback-session.ts');
 const {macCmsHtmlPort}=require('../src/services/source-adapters/maccms-html-port.ts');
+const resolver=require('../src/services/source-adapters/vod-playback-resolver.ts');
 const source={id:27,name:'独播┃秒播',api:'csp_WexAiDuBoKuGuard',site_key:'Duboku',ext_json:null};
 const port=macCmsHtmlPort(source);
-let slots=[],effects=[],cursor=0,routes=[],warnings=[],web=false;
+let slots=[],effects=[],cursor=0,routes=[],warnings=[],web=false,interaction;
 const react={
   useRef:value=>slots[cursor++]??={current:value},
   useState:value=>{
@@ -38,8 +39,12 @@ const mocks={
   '@/services/episode-navigation':require('../src/services/episode-navigation.ts'),
   '@/services/playback-session':require('../src/services/playback-session.ts'),
   '@/services/playback-routing':{resolveFallback:async()=>undefined},
+  '@/services/source-adapters/vod-playback-resolver':resolver,
   '@/services/source-adapter-runtime':{getSourceMovieDetail:port.getDetail,
-    getSourcePlayback:async(s,ep)=>web?{kind:'web-page',url:page}:port.getPlayback(s,ep)},
+    getSourcePlayback:async(s,ep)=>{
+      if(interaction)throw interaction;
+      return web?{kind:'web-page',url:page}:port.getPlayback(s,ep);
+    }},
 };
 const load=Module._load;
 Module._load=function(name,...rest){return mocks[name]??load.call(this,name,...rest)};
@@ -79,6 +84,26 @@ async function run(){
   await play();
   assert.equal(routes.length,1);
   assert.equal(warnings.length,1);
+  let attempts=0;
+  interaction=new resolver.VodWebInteractionRequired('watch.example.test',async signal=>{
+    assert.equal(signal.aborted,false);
+    attempts++;
+    return {url};
+  });
+  const opened=play();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(attempts,0);
+  warnings.at(-1)[2][1].onPress();
+  await opened;
+  assert.equal(attempts,1);
+  assert.equal(routes.length,2);
+  assert.equal(playbackForRoute(routes[1].params.playbackId).url,url);
+  const cancelled=play();
+  await new Promise(resolve=>setImmediate(resolve));
+  warnings.at(-1)[2][0].onPress();
+  await cancelled;
+  assert.equal(attempts,1);
+  assert.equal(routes.length,2);
   console.log('原详情页选择独播第 2 集、路由至内置播放器、拒绝网页播放通过。');
 }
 run().catch(e=>{console.error(e);process.exitCode=1});

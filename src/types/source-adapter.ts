@@ -17,6 +17,7 @@ export type SourceAdapterId =
   | 'tvbox-http'
   | 'csp'
   | 'javascript'
+  | 'catpaw'
   | 'drpy'
   | 'python'
   | 'java-plugin'

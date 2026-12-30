@@ -18,10 +18,11 @@ import type {
   PlaybackResult,
   SourceCapabilities,
 } from '../../types/source-adapter';
-import { getCspPort, getCspPortMissingReason } from './csp-port-registry';
+import { getCspPort, getCspPortMissingReason, type CspPortAdapter } from './csp-port-registry';
 import { resolveYingxiaPortScriptUrl } from './yingxia-port-manifest';
 import { bundledCspPort } from './csp-jvm-port';
 import { gatewayCspPort } from './gateway-csp-port';
+import { isCspJarId, withCspJarFallback } from './csp-lite-fallback';
 
 let runtimeProbe: (() => boolean) | undefined;
 export function setCspScriptRuntimeProbe(probe: () => boolean) { runtimeProbe = probe; }
@@ -42,16 +43,20 @@ function resolvePort(source: MovieSourceRecord) {
   }
   // Select before calling any operation: don't route remote item IDs into a
   // different implementation midway through a detail/playback chain.
-  if (runtimeProbe && !runtimeProbe()) {
+  const runtimeReady = !runtimeProbe || runtimeProbe();
+  const native = bundledCspPort(source);
+  if (!runtimeReady) {
     if (independent?.getCapabilities(source).catalog.status === 'supported') return independent;
-    const bundled = bundledCspPort(source) ?? gatewayCspPort(source);
-    if (bundled) return bundled;
-    if (catalogFallback) return catalogFallback;
+    if (!native) {
+      const gateway = gatewayCspPort(source);
+      if (gateway) return gateway;
+      if (catalogFallback) return catalogFallback;
+    }
   }
   const remote = { ...source, api };
   const adapter = async () => (await import('./javascript-spider-adapter')).javascriptSpiderAdapter;
   const available = { status: 'supported' as const, reason: '映匣远程脚本适配已接入，具体脚本需运行验证。' };
-  return {
+  const port: Required<CspPortAdapter> = {
     getCapabilities: () => {
       if (runtimeProbe && !runtimeProbe()) {
         const pending = {status:'pending' as const,reason:'当前安装包未包含 QuickJS 原生模块；映匣移植脚本需要新的 iOS Development Build。'};
@@ -67,9 +72,18 @@ function resolvePort(source: MovieSourceRecord) {
     getDetail: async (_: MovieSourceRecord, item: MovieItem) => (await adapter()).getDetail!(remote, item),
     getPlayback: async (_: MovieSourceRecord, episode: MovieEpisode) => (await adapter()).getPlayback!(remote, episode),
   };
+  return withCspJarFallback(port, native, Boolean(native && !runtimeReady));
 }
 
-function requirePort(source: MovieSourceRecord) {
+function requirePort(source: MovieSourceRecord, entryId?: string) {
+  if (entryId && isCspJarId(entryId)) {
+    if (source.csp_route === 'builtin' || source.csp_route === 'gateway') {
+      throw new Error('此条目来自 JAR。请从当前片源重新打开影片。');
+    }
+    const jar = bundledCspPort(source);
+    if (!jar) throw new Error('此条目来自 JAR，请重新启用对应 JVM 插件。');
+    return withCspJarFallback(jar, jar, true);
+  }
   const port = resolvePort(source);
   if (!port) throw new Error(getCspPortMissingReason(source.api));
   return port;
@@ -104,12 +118,12 @@ export const cspAdapter: MovieSourceAdapter = {
   },
 
   async getFilters(source, categoryId: MovieCategoryId): Promise<MovieFilterDefinition[]> {
-    const operation = requirePort(source).getFilters;
+    const operation = requirePort(source, categoryId).getFilters;
     return operation ? operation(source, categoryId) : [];
   },
 
   async getCatalog(source, query: MovieQuery): Promise<MovieListResult> {
-    const operation = requirePort(source).getCatalog;
+    const operation = requirePort(source, query.categoryId).getCatalog;
     if (!operation) throw new Error(getCspPortMissingReason(source.api, 'catalog'));
     return operation(source, query);
   },
@@ -121,13 +135,13 @@ export const cspAdapter: MovieSourceAdapter = {
   },
 
   async getDetail(source, item: MovieItem): Promise<MovieDetail> {
-    const operation = requirePort(source).getDetail;
+    const operation = requirePort(source, item.id).getDetail;
     if (!operation) throw new Error(getCspPortMissingReason(source.api, 'detail'));
     return operation(source, item);
   },
 
   async getPlayback(source, episode: MovieEpisode): Promise<PlaybackResult> {
-    const operation = requirePort(source).getPlayback;
+    const operation = requirePort(source, episode.id).getPlayback;
     if (!operation) throw new Error(getCspPortMissingReason(source.api, 'playback'));
     return operation(source, episode);
   },
