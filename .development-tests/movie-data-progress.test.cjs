@@ -36,10 +36,16 @@ const { loadMovieCatalogBySource, searchMoviesAcrossSources } = require('../src/
 const { groupMovieSources, parseWorkTitle, readMovieFields, movieAliasesFromRoute } = require('../src/services/movie-identity.ts');
 const { episodeSeasons } = require('../src/services/episode-navigation.ts');
 const { searchRows, mergeSearchPage } = require('../src/services/search-results.ts');
+const { artworkBackgroundColor } = require('../src/services/artwork-color.ts');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const result = sourceId => ({ items: [{ id: 'movie', sourceId }], page: 1, hasMore: false });
 
 async function main() {
+  assert.equal(artworkBackgroundColor('00KH?W'), '#4d3018');
+  assert.equal(artworkBackgroundColor('005jbF'), '#1e3251');
+  assert.equal(artworkBackgroundColor('00!!!!'), null);
+  assert.equal(artworkBackgroundColor(null), null);
+
   const catalog = new HomeCatalog();
   const library = [6,7,8].map(id=>({source:{id},capabilities:{catalog:{status:id===7?'pending':'supported'}}}));
   const session = catalog.begin(library,'version 1',false,1000);
@@ -102,7 +108,7 @@ async function main() {
   const previousFetch = global.fetch;
   process.env.EXPO_PUBLIC_TMDB_TOKEN = 'fixture-only';
   try {
-    const { fetchVodMetadata, fetchVodSeason, matchEpisodeInfo } = require('../src/services/tmdb.ts');
+    const { fetchVodArtwork, fetchVodMetadata, fetchVodSeason, matchEpisodeInfo, vodBackdropUrl } = require('../src/services/tmdb.ts');
     let ambiguity = false;
     const calls = [];
     global.fetch = async (input, init) => {
@@ -111,9 +117,12 @@ async function main() {
       calls.push(url.pathname);
       assert.equal(init.headers.Authorization,'Bearer fixture-only');
       if (url.pathname.endsWith('/search/multi')) {
+        if (['译名样本','其他片名'].includes(url.searchParams.get('query'))) {
+          return Response.json({results:[{id:13,media_type:'movie',title:'Original Title',release_date:'2026-03-01'}]});
+        }
         return Response.json({results:[
           {id:10,media_type:'movie',title:'同名片',release_date:'2000-01-01'},
-          {id:11,media_type:'tv',name:'同名片',first_air_date:'2020-01-01'},
+          {id:11,media_type:'tv',name:'同名片',first_air_date:'2020-01-01',poster_path:'/series.jpg'},
           ...(ambiguity ? [{id:12,media_type:'movie',title:'同名片',release_date:'2020-02-01'}] : []),
         ]});
       }
@@ -121,10 +130,13 @@ async function main() {
         {season_number:1,episode_number:1,name:'首季'},
         {season_number:2,episode_number:1,name:'第二季开场'},
       ]});
+      if (url.pathname === '/3/movie/13') return Response.json({
+        backdrop_path:'/translated.jpg', alternative_titles:{titles:[{title:'译名样本'}]},
+      });
       assert.equal(url.pathname,'/3/tv/11');
-      assert.equal(url.searchParams.get('append_to_response'),'credits,images');
+      assert.equal(url.searchParams.get('append_to_response'),'credits,images,alternative_titles');
       assert.equal(url.searchParams.get('include_image_language'),'zh,en,null');
-      return Response.json({ overview:'测试剧集简介', credits:{crew:[],cast:[]},
+      return Response.json({ overview:'测试剧集简介', backdrop_path:'/wide.jpg', poster_path:'/series.jpg', credits:{crew:[],cast:[]},
         seasons:[{season_number:2,air_date:'2024-02-01'}],
         images:{logos:[{file_path:'/en.png',iso_639_1:'en'},{file_path:'/zh.png',iso_639_1:'zh'}]} });
     };
@@ -139,6 +151,30 @@ async function main() {
     assert.equal(matchEpisodeInfo('第1集',2,season).name,'第二季开场');
     assert.equal(matchEpisodeInfo('S01E01',2,season),undefined);
     await assert.rejects(fetchVodMetadata('同名片 第二季','2021'),/没有找到/);
+
+    const signal = new AbortController().signal;
+    assert.equal(await fetchVodArtwork({title:'同名片',year:'2020'},signal),'');
+    assert.equal(await fetchVodArtwork({title:'没有匹配的作品'},signal),'');
+    ambiguity = false;
+    const checkStart = calls.length;
+    const work = {title:'同名片',year:'2020',aliases:['原作别名']};
+    // Use a fresh query for the positive match after the earlier ambiguous response was cached.
+    const positive = {...work,title:'原作别名',aliases:['同名片']};
+    const [artwork, repeatedArtwork, backdrop, detail] = await Promise.all([
+      fetchVodArtwork(positive,signal), fetchVodArtwork(positive,signal),
+      fetchVodArtwork(positive,signal,'backdrop'),
+      fetchVodMetadata(positive.title,positive.year,positive.aliases,signal,true),
+    ]);
+    assert.equal(artwork,'https://image.tmdb.org/t/p/w342/series.jpg');
+    assert.equal(repeatedArtwork,artwork);
+    assert.equal(detail.id,11);
+    assert.equal(backdrop,'https://image.tmdb.org/t/p/w780/wide.jpg');
+    assert.equal(backdrop,vodBackdropUrl(detail));
+    assert.equal(vodBackdropUrl({poster_path:'/series.jpg'}),'https://image.tmdb.org/t/p/w500/series.jpg');
+    assert.deepEqual(calls.slice(checkStart),['/3/search/multi','/3/tv/11']);
+    assert.equal(await fetchVodArtwork({title:'译名样本',year:'2026'},signal,'backdrop'),
+      'https://image.tmdb.org/t/p/w780/translated.jpg');
+    assert.equal(await fetchVodArtwork({title:'其他片名',year:'2026'},signal,'backdrop'),'');
   } finally {
     global.fetch = previousFetch;
     if (previousToken === undefined) delete process.env.EXPO_PUBLIC_TMDB_TOKEN;

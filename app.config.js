@@ -14,7 +14,12 @@ function configureJVMProject(project) {
     target?.productType === '"com.apple.product-type.application"');
   if (targets.length !== 1) throw new Error('[MarcoJVM] Expected one iOS application target.');
   const [id, target] = targets[0];
-  if (target.buildPhases.some((phase) => phase.comment === jvmResourcePhase)) return;
+  const outputPaths = ['"$(CODESIGNING_FOLDER_PATH)/lib"', '"$(CODESIGNING_FOLDER_PATH)/JavaHost"'];
+  const currentPhase = target.buildPhases.find((phase) => phase.comment === jvmResourcePhase);
+  if (currentPhase) {
+    project.hash.project.objects.PBXShellScriptBuildPhase[currentPhase.value].outputPaths = outputPaths;
+    return;
+  }
   project.addBuildPhase([], 'PBXShellScriptBuildPhase', jvmResourcePhase, id, {
     shellPath: '/bin/sh',
     shellScript: '/bin/bash "$SCRIPT_INPUT_FILE_0" "$SCRIPT_INPUT_FILE_1" "$CODESIGNING_FOLDER_PATH"',
@@ -22,7 +27,7 @@ function configureJVMProject(project) {
       '"$(SRCROOT)/../scripts/jvm-probe/install-java-home.sh"',
       '"$(SRCROOT)/../modules/marco-jvm/ios/vendor/MarcoJVMHome.bundle"',
     ],
-    outputPaths: ['"$(CODESIGNING_FOLDER_PATH)/lib"'],
+    outputPaths,
   });
 }
 

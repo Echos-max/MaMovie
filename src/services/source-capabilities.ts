@@ -95,6 +95,10 @@ export function resolveAdapterId(
   switch (source.api_kind) {
     case 'http-api':
       return 'tvbox-http';
+    case 'media-playlist':
+      return 'media-playlist';
+    case 'telegram':
+      return 'telegram';
     case 'csp-plugin':
       return 'csp';
     case 'javascript':

@@ -1,19 +1,22 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
   TouchableOpacity,
-  Image,
-  StatusBar,
-  Dimensions,
-  Platform
+  FlatList,
+  useWindowDimensions,
 } from 'react-native';
-import { sourceLibraryVersion } from '../../services/source-library';
+import { groupSourceEntries, sourceLibraryVersion } from '../../services/source-library';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter, useFocusEffect } from 'expo-router';
 import type { MovieCategory, MovieCategoryId } from '../../types/source-adapter';
+import { MovieArtwork } from '@/components/movie-artwork';
+import { useTmdbArtworkAccount } from '@/hooks/use-tmdb-account';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { GlassButton } from '@/components/liquid-glass';
+import { ui } from '@/constants/interface';
 import {
   listCategorySources,
   loadMovieCategoriesForSource,
@@ -21,14 +24,18 @@ import {
   loadMovieCatalogForSource,
 } from '../../services/movie-data';
 
-const { width } = Dimensions.get('window');
-const ITEM_WIDTH = (width - 40 - 20) / 3;
-
 export default function DiscoverScreen() {
   const router = useRouter();
+  const artworkAccount = useTmdbArtworkAccount();
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const gridWidth = width - insets.left - insets.right - 40;
+  const columns = Math.max(2, Math.min(6, Math.floor((gridWidth + 10) / 116)));
+  const cardWidth = (gridWidth - (columns - 1) * 10) / columns;
 
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [sourceEntries, setSourceEntries] = useState<Awaited<ReturnType<typeof listCategorySources>>>([]);
+  const sourceGroups = useMemo(() => groupSourceEntries(sourceEntries), [sourceEntries]);
   const [selectedSourceId, setSelectedSourceId] = useState<number | null>(null);
   const [activeCategoryId, setActiveCategoryId] = useState<MovieCategoryId>('')
   const [categoryMenu, setCategoryMenu] = useState<{sourceKey:string;categories:MovieCategory[]}>({sourceKey:'',categories:[]});
@@ -339,46 +346,40 @@ export default function DiscoverScreen() {
   };
 
   return (
-    <View style={styles.container}>
-      <StatusBar barStyle="dark-content" />
-
-      <View style={styles.header}>
-        <TouchableOpacity
+    <View style={[styles.container, { paddingLeft: insets.left, paddingRight: insets.right }]}>
+      <View style={[styles.header, { paddingTop: insets.top + 8 }]}>
+        <GlassButton
           style={styles.leftHeaderBtn}
           onPress={() => setIsMenuOpen(!isMenuOpen)}
-          activeOpacity={0.7}
+          accessibilityLabel={selectedSource?.name ? `选择影视源，当前为${selectedSource.name}` : '选择影视源'}
+          accessibilityState={{ expanded: isMenuOpen }}
         >
-          <Ionicons name="copy-outline" size={18} color="#000" style={{ marginRight: 6 }} />
-          <Text style={styles.leftHeaderText}>
+          <Ionicons name="albums-outline" size={18} color={ui.text} style={{ marginLeft: 13, marginRight: 7 }} />
+          <Text style={styles.leftHeaderText} numberOfLines={1}>
             {selectedSource?.name ?? '选择影视源'}
           </Text>
-        </TouchableOpacity>
-
-        <View style={styles.rightHeaderBtns}>
-          <TouchableOpacity style={styles.iconBtn}>
-            <Ionicons name="paper-plane-outline" size={22} color="#000" />
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.iconBtn} onPress={() => router.push('/search')}>
-            <Ionicons name="search" size={24} color="#000" />
-          </TouchableOpacity>
-        </View>
+          <Ionicons name="chevron-down" size={14} color={ui.secondary} style={{ marginHorizontal: 10 }} />
+        </GlassButton>
+        <GlassButton accessibilityLabel="搜索影片" onPress={() => router.push('/search')}>
+          <Ionicons name="search" size={21} color={ui.text} />
+        </GlassButton>
       </View>
 
       {isMenuOpen && (
-        <TouchableOpacity
-          style={styles.menuOverlay}
-          activeOpacity={1}
-          onPress={() => setIsMenuOpen(false)}
-        >
-          <View style={styles.dropdownMenu}>
+        <View style={styles.menuOverlay} pointerEvents="box-none">
+          <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1}
+            accessibilityRole="button" accessibilityLabel="关闭片源列表" onPress={() => setIsMenuOpen(false)} />
+          <View style={[styles.dropdownMenu, { top: insets.top + 58 }]}>
             <ScrollView showsVerticalScrollIndicator={false}>
-              {sourceEntries.map((entry) => {
+              {sourceGroups.map(group => <View key={group.key}>
+                <Text accessibilityRole="header" style={styles.menuGroup}>{group.title}</Text>
+                {group.entries.map((entry) => {
                 const supported =
                   entry.runtime.adapterRegistered &&
                   entry.capabilities.catalog.status === 'supported';
 
                 const statusText = supported
-                  ? '可用'
+                  ? '已接入'
                   : entry.capabilities.catalog.status === 'pending'
                     ? '待接入'
                     : '不支持';
@@ -387,6 +388,8 @@ export default function DiscoverScreen() {
                   <TouchableOpacity
                     key={entry.source.id}
                     style={styles.menuItem}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: selectedSourceId === entry.source.id }}
                     onPress={() => handleSourceSelect(entry.source.id)}
                   >
                     <Text style={styles.menuItemText}>
@@ -394,16 +397,20 @@ export default function DiscoverScreen() {
                     </Text>
                   </TouchableOpacity>
                 );
-              })}
+                })}
+              </View>)}
             </ScrollView>
           </View>
-        </TouchableOpacity>
+        </View>
       )}
 
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{flexGrow:0}} contentContainerStyle={styles.primaryTabs}>
         {categories.map((tab) => (
           <TouchableOpacity
             key={tab.id}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: activeCategoryId === tab.id }}
+            style={styles.primaryTab}
             onPress={() => { if (activeCategoryId !== tab.id) { ++requestTokenRef.current; setCategoryReadyKey(''); setMovies([]); setActiveCategoryId(tab.id); } }}
           >
             <Text
@@ -439,17 +446,22 @@ export default function DiscoverScreen() {
         })}
       </View>
 
-      <ScrollView
+      <FlatList
+        key={`${readyKey}:${columns}`}
+        data={categoryMenu.sourceKey === sourceKey && categoryReadyKey === readyKey ? movies : []}
+        numColumns={columns}
+        keyExtractor={movie => `${movie.sourceId}:${movie.id}`}
+        initialNumToRender={9}
+        maxToRenderPerBatch={6}
+        windowSize={3}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.scrollContent}
+        columnWrapperStyle={styles.movieGrid}
         onScroll={handleListScroll}
         scrollEventThrottle={300}
-      >
-        <View style={styles.movieGrid}>
-          {(categoryMenu.sourceKey === sourceKey && categoryReadyKey === readyKey ? movies : []).map((movie) => (
+        renderItem={({ item: movie }) => (
             <TouchableOpacity
-              key={`${movie.sourceId}:${movie.id}`}
-              style={styles.movieCard}
+              style={[styles.movieCard, { width: cardWidth }]}
               activeOpacity={0.8}
               onPress={() =>
                 router.push({
@@ -460,6 +472,7 @@ export default function DiscoverScreen() {
                     title: movie.title,
                     posterUrl: movie.posterUrl || '',
                     year: movie.year || '',
+                    aliases: movie.aliases ? JSON.stringify(movie.aliases) : '',
                     remarks: movie.remarks || '',
                     detailUrl: movie.detailUrl || '',
                   },
@@ -467,14 +480,12 @@ export default function DiscoverScreen() {
               }
             >
               <View style={styles.imageContainer}>
-                {movie.posterUrl ? (
-                  <Image
-                    source={{ uri: movie.posterUrl }}
-                    style={styles.posterImage}
-                  />
-                ) : null}
+                <MovieArtwork work={movie} account={artworkAccount} fallback={movie.posterUrl} style={styles.posterImage}
+                  placeholder={failed => <View style={styles.posterPlaceholder}>
+                    <Text style={styles.posterPlaceholderText}>{failed ? '海报加载失败' : '暂无海报'}</Text>
+                  </View>} />
                 <View style={styles.tagBadge}>
-                  <Text style={styles.tagText}>
+                  <Text style={styles.tagText} numberOfLines={2}>
                     {movie.remarks || movie.year || '影片'}
                   </Text>
                 </View>
@@ -483,9 +494,8 @@ export default function DiscoverScreen() {
                 {movie.title}
               </Text>
             </TouchableOpacity>
-          ))}
-        </View>
-
+        )}
+        ListFooterComponent={<>
         {isLoading ? (
           <Text style={styles.movieTitle}>正在加载影片…</Text>
         ) : null}
@@ -503,7 +513,8 @@ export default function DiscoverScreen() {
         ) : null}
 
         <View style={{ height: 100 }} />
-      </ScrollView>
+        </>}
+      />
     </View>
   );
 }
@@ -529,72 +540,53 @@ function FilterRow({ label, options, selected, onSelect }: { label: string; opti
   );
 }
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#F8F9FA' },
+  menuGroup: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 4, color: ui.secondary, fontSize: 13, fontWeight: '600' },
+  container: { flex: 1, backgroundColor: ui.page },
 
   header: {
     flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
-    paddingTop: Platform.OS === 'ios' ? 60 : 40, paddingHorizontal: 20, paddingBottom: 10,
-    zIndex: 10, backgroundColor: '#F8F9FA' // 避免滚动时透视
+    paddingHorizontal: 20, paddingBottom: 8, zIndex: 10,
   },
   leftHeaderBtn: {
-    flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff',
-    paddingHorizontal: 15, paddingVertical: 8, borderRadius: 20,
-    borderWidth: 1, borderColor: '#E5E5E5',
+    flexShrink: 1, maxWidth: '80%', marginRight: 12,
   },
-  leftHeaderText: { fontSize: 16, fontWeight: '600' },
-  rightHeaderBtns: {
-    flexDirection: 'row', alignItems: 'center', borderRadius: 20,
-    paddingHorizontal: 10, paddingVertical: 8,
-    backgroundColor: 'rgba(255,255,255,0.8)', // 替代 BlurView
-    borderWidth: 1, borderColor: '#E5E5E5',
-  },
-  iconBtn: { marginHorizontal: 8 },
+  leftHeaderText: { flexShrink: 1, fontSize: 16, fontWeight: '600', color: ui.text },
 
   // 下拉菜单 (替代 BlurView)
   menuOverlay: { ...StyleSheet.absoluteFill, zIndex: 9, backgroundColor: 'rgba(0,0,0,0.1)' },
   dropdownMenu: {
-    position: 'absolute', top: Platform.OS === 'ios' ? 110 : 90, left: 20, width: 240,
-    borderRadius: 24, overflow: 'hidden', backgroundColor: '#FFFFFF',
+    position: 'absolute', left: 20, width: 256, maxWidth: '85%',
+    borderRadius: 24, overflow: 'hidden', backgroundColor: ui.surface,
     paddingVertical: 15, maxHeight: 500,
     shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.1, shadowRadius: 10, elevation: 5,
   },
-  menuItem: { paddingVertical: 12, paddingHorizontal: 20 },
-  menuItemText: { fontSize: 16, color: '#333' },
+  menuItem: { minHeight: 44, justifyContent: 'center', paddingVertical: 12, paddingHorizontal: 20 },
+  menuItemText: { fontSize: 16, color: ui.text },
 
   // 分类与筛选 (固定区域)
-  primaryTabs: { flexDirection: 'row',height:35, marginTop: 15, marginBottom: 50, gap: 20, paddingHorizontal: 20, },
-  primaryTabText: { fontSize: 18, color: '#888', fontWeight: '500' },
-  primaryTabTextActive: { color: '#000', fontSize: 22, fontWeight: 'bold' },
+  primaryTabs: { flexDirection: 'row', alignItems: 'center', minHeight: 52, marginBottom: 12, gap: 20, paddingHorizontal: 20 },
+  primaryTab: { minHeight: 44, minWidth: 44, justifyContent: 'center' },
+  primaryTabText: { fontSize: 18, color: ui.secondary, fontWeight: '500' },
+  primaryTabTextActive: { color: ui.text, fontSize: 23, fontWeight: '700' },
 
   filterGroup: { marginBottom: 10, paddingHorizontal: 20 },
-  filterRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 12 },
-  filterLabel: { fontSize: 15, color: '#333', width: 45, fontWeight: '500' },
-  filterOptions: { flexDirection: 'row', gap: 10, paddingRight: 20 },
-  filterChip: { backgroundColor: '#EFEFEF', paddingHorizontal: 14, paddingVertical: 6, borderRadius: 8 },
-  filterChipActive: { backgroundColor: '#333' },
-  filterChipText: { fontSize: 14, color: '#333' },
-  filterChipTextActive: { color: '#fff' },
+  filterRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 6 },
+  filterLabel: { fontSize: 15, color: ui.secondary, minWidth: 45, paddingRight: 8, fontWeight: '500' },
+  filterOptions: { flexDirection: 'row', gap: 8, paddingRight: 20 },
+  filterChip: { backgroundColor: ui.fill, paddingHorizontal: 14, paddingVertical: 8, minHeight: 40, justifyContent: 'center', borderRadius: 20 },
+  filterChipActive: { backgroundColor: ui.selected },
+  filterChipText: { fontSize: 14, color: ui.text },
+  filterChipTextActive: { fontWeight: '700' },
 
   // 滚动区域
   scrollContent: { paddingHorizontal: 20, paddingTop: 10 },
-  movieGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-start', gap: 10 },
-  movieCard: { width: ITEM_WIDTH, marginBottom: 20 },
-  imageContainer: { width: '100%', aspectRatio: 2 / 3, borderRadius: 6, overflow: 'hidden', marginBottom: 8, backgroundColor: '#E0E0E0' },
+  movieGrid: { gap: 10 },
+  movieCard: { marginBottom: 20 },
+  imageContainer: { width: '100%', aspectRatio: 2 / 3, borderRadius: 12, overflow: 'hidden', marginBottom: 8, backgroundColor: ui.fill },
   posterImage: { width: '100%', height: '100%' },
-  tagBadge: { position: 'absolute', top: 0, right: 0, backgroundColor: '#F09B59', paddingHorizontal: 8, paddingVertical: 4, borderBottomLeftRadius: 8 },
-  tagText: { color: '#fff', fontSize: 11, fontWeight: 'bold' },
-  movieTitle: { fontSize: 14, color: '#333', textAlign: 'center', fontWeight: '500' },
-
-  // 悬浮底栏
-  floatingTabBarContainer: { position: 'absolute', bottom: 30, width: '100%', alignItems: 'center', zIndex: 100 },
-  floatingTabBar: {
-    flexDirection: 'row', width: '85%', height: 64, borderRadius: 32, overflow: 'hidden',
-    borderWidth: 1, borderColor: 'rgba(255,255,255,0.5)', backgroundColor: 'rgba(255,255,255,0.95)',
-    alignItems: 'center', padding: 6,
-    shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.1, shadowRadius: 10, elevation: 5,
-  },
-  tabItem: { flex: 1, justifyContent: 'center', alignItems: 'center', height: '100%', borderRadius: 26 },
-  tabItemActive: { backgroundColor: '#4A90E2', flexDirection: 'row', gap: 6 },
-  tabItemText: { fontSize: 12, color: '#333', marginTop: 2 },
-  tabItemTextActive: { fontSize: 15, color: '#fff', fontWeight: 'bold' },
+  posterPlaceholder: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 6 },
+  posterPlaceholderText: { color: ui.secondary, fontSize: 12, textAlign: 'center' },
+  tagBadge: { position: 'absolute', bottom: 5, left: 5, right: 5, backgroundColor: '#000C', paddingHorizontal: 6, paddingVertical: 4, borderRadius: 7 },
+  tagText: { color: '#fff', fontSize: 11, fontWeight: '600' },
+  movieTitle: { fontSize: 14, color: ui.text, textAlign: 'center', fontWeight: '500' },
 });

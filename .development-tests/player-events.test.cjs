@@ -9,13 +9,14 @@ const compile = (module,filename) => module._compile(ts.transpileModule(fs.readF
 require.extensions['.ts']=compile;
 require.extensions['.tsx']=compile;
 const effects=[], saved=[], calls=[], updates=[], resolvedEpisodes=[];
-let change, background;
+let change, background, systemBack;
 let slots=[],cursor=0;
 const el=(type,props,key)=>({type,props,key});
 const episodes=[{id:'one',name:'上',lineId:'a'},{id:'two',name:'下',lineId:'a'}];
 const loads={
   'react/jsx-runtime':{jsx:el,jsxs:el},
   react:{
+    useCallback:fn=>fn,
     useEffect:fn=>effects.push(fn),
     useRef:current=>slots[cursor++]??={current},
     useState:value=>{
@@ -27,13 +28,21 @@ const loads={
     },
   },
   'react-native':{StyleSheet:{create:x=>x},Pressable:'Pressable',
+    Platform:{OS:'android'},
+    BackHandler:{addEventListener:(event,fn)=>{
+      assert.equal(event,'hardwareBackPress');
+      systemBack=fn;
+      return {remove(){ systemBack=undefined; }};
+    }},
     AppState:{currentState:'active',addEventListener:(_,fn)=>{background=fn;return {remove(){}};}}},
   'expo-screen-orientation':{OrientationLock:{},lockAsync:async()=>{}},
   'react-native-safe-area-context':{useSafeAreaInsets:()=>({top:0,bottom:0,left:0,right:0})},
   'expo-router':{useRouter:()=>({canDismiss:()=>true,dismiss:()=>calls.push('dismiss')}),
+    useFocusEffect:fn=>effects.push(fn),
     useLocalSearchParams:()=>({url:'https://example.test/one.mp4',sourceId:'1',movieId:'M',movieTitle:'影片',
       episodeId:'one',episodeName:'上',lineId:'a',resumePosition:'25'})},
   'expo-blur':{},'expo-linear-gradient':{},'expo-status-bar':{},
+  '@/components/liquid-glass':{GlassSurface:'GlassSurface'},
   'marco-avplayer':{MarcoAVPlayerView:'AVPlayer'},
   '@/services/database':{saveWatchProgress:async x=>saved.push(x),readWatchProgress:async()=>({current_time:6,episode_name:'下'}),
     readSkipTimes:async()=>({intro:0,outro:0}),readPlayerOptions:async()=>require('../src/services/player-options.ts').defaultOptions},
@@ -60,11 +69,11 @@ Module._load=function(name,...args){
 };
 const screen=require('../src/app/player.tsx').default;
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-function render() {
+function render(native = {}) {
   slots=[];
   const buttons=[];
   let player,cleanups;
-  function refresh() {
+  function refresh(runUpdatedEffects = false) {
     cursor=0;
     buttons.length=0;
     const component=screen();
@@ -72,6 +81,7 @@ function render() {
       session:{...component.props.session,options:loads['@/services/player-options'].defaultOptions}});
     const registered=effects.splice(0);
     if(!cleanups) cleanups=registered.map(fn=>fn());
+    else if(runUpdatedEffects) cleanups.push(...registered.map(fn=>fn()));
     walk(tree);
   }
   function walk(node) {
@@ -83,7 +93,7 @@ function render() {
   }
   refresh();
   player.ref.current={play:async()=>calls.push('play'),pause:async()=>calls.push('pause'),seekTo:async n=>calls.push(n),
-    setPlaybackRate:async n=>calls.push('rate:'+n)};
+    setPlaybackRate:async n=>calls.push('rate:'+n),...native};
   return {
     refresh,
     status:(status,duration)=>player.onStatusChange({nativeEvent:{status,duration}}),
@@ -95,6 +105,8 @@ function render() {
 }
 async function main(){
   const first=render();
+  assert.equal(systemBack(),true);
+  assert.equal(calls.length,0);
   first.status('ready');await tick();
   assert.deepEqual(calls,[25,'play']);
   first.progress(0);await tick();assert.equal(saved.length,0);
@@ -107,6 +119,7 @@ async function main(){
   assert.equal(change.resumePosition,'6');
   assert.equal(change.playbackRate,1);
   first.unmount();await tick();
+  assert.equal(systemBack,undefined);
   change.playbackRate=1.25;
   const second=render();
   second.status('ready');await tick();
@@ -136,6 +149,25 @@ async function main(){
   assert.equal(change.episodeId,'two');
   assert.equal(resolvedEpisodes.length,before+1);
   autoplay.unmount();
+
+  change=undefined;
+  const staged=[];
+  const picture=render({
+    stagePictureEpisodes:async value=>staged.push(JSON.parse(value)),
+    pictureHandoff:async()=>({token:'1',position:18,completed:[{token:'initial',duration:100}]}),
+  });
+  picture.status('ready',100);await tick();
+  picture.progress(30);picture.refresh(true);await tick();
+  assert.equal(staged.at(-1).episodes.length,1);
+  assert.match(staged.at(-1).episodes[0].url,/\/two\.mp4/);
+  assert.equal(staged.at(-1).episodes[0].start,6);
+  assert.equal(staged.at(-1).outro,0);
+  background('active');await tick();
+  assert.equal(change.episodeId,'two');
+  assert.equal(change.resumePosition,'18');
+  assert.equal(saved.at(-1).episodeId,'one');
+  assert.equal(saved.at(-1).completed,true);
+  picture.unmount();
 
   change=undefined;
   loads['@/services/database'].readSkipTimes=async()=>({intro:31,outro:12});

@@ -41,6 +41,9 @@ async function createDatabase(): Promise<Database> {
       api_kind TEXT NOT NULL,
       enabled INTEGER NOT NULL DEFAULT 1,
       searchable INTEGER NOT NULL DEFAULT 0,
+      pinned INTEGER NOT NULL DEFAULT 0,
+      search_enabled INTEGER NOT NULL DEFAULT 1,
+      custom_group TEXT,
       quick_search INTEGER NOT NULL DEFAULT 0,
       filterable INTEGER NOT NULL DEFAULT 0,
       ext_json TEXT,
@@ -57,6 +60,13 @@ async function createDatabase(): Promise<Database> {
 
     CREATE INDEX IF NOT EXISTS idx_movie_sources_api_kind
     ON movie_sources(api_kind);
+
+    CREATE TABLE IF NOT EXISTS source_verification (
+      source_id INTEGER PRIMARY KEY REFERENCES movie_sources(id) ON DELETE CASCADE,
+      revision TEXT NOT NULL,
+      checked_at TEXT NOT NULL,
+      result TEXT NOT NULL
+    );
 
     CREATE TABLE IF NOT EXISTS adapter_packs (
       id TEXT PRIMARY KEY,
@@ -107,6 +117,15 @@ async function createDatabase(): Promise<Database> {
   }
   if (!siteColumns.some(column => column.name === 'custom_name')) {
     await database.execAsync('ALTER TABLE movie_sources ADD COLUMN custom_name TEXT');
+  }
+  if (!siteColumns.some(column => column.name === 'pinned')) {
+    await database.execAsync('ALTER TABLE movie_sources ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!siteColumns.some(column => column.name === 'search_enabled')) {
+    await database.execAsync('ALTER TABLE movie_sources ADD COLUMN search_enabled INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!siteColumns.some(column => column.name === 'custom_group')) {
+    await database.execAsync('ALTER TABLE movie_sources ADD COLUMN custom_group TEXT');
   }
 
   const historySchema = `

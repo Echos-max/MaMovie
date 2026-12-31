@@ -5,14 +5,10 @@ import {
   StyleSheet,
   TouchableOpacity,
   ScrollView,
-  StatusBar,
-  Modal,
   TextInput,
   Switch,
   Alert,
   ActivityIndicator,
-  KeyboardAvoidingView,
-  Platform,
   Share,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -38,9 +34,14 @@ import { pickScriptFile, pickSubscriptionFile } from '../../services/subscriptio
 import { readSubscriptionRefreshMode, subscriptionRefreshModes, type SubscriptionRefreshMode } from '../../services/subscription-refresh';
 import { makeSubscriptionShareLink } from '../../services/subscription-url';
 import { catPawSettingsSite, resolveCatPawSettings } from '../../services/source-adapters/catpaw-adapter';
+import TmdbSettings from '@/components/tmdb-settings';
+import { FormSheet } from '@/components/form-sheet';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ui } from '@/constants/interface';
 
 export default function SettingsScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const [subscriptions, setSubscriptions] = useState<SubscriptionRecord[]>([]);
   const [selectedSubscription, setSelectedSubscription] =
     useState<SubscriptionRecord | null>(null);
@@ -341,11 +342,9 @@ export default function SettingsScreen() {
     : -1;
 
   return (
-    <View style={styles.container}>
-      <StatusBar barStyle="dark-content" />
-
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>设置</Text>
+    <View style={[styles.container, { paddingLeft: insets.left, paddingRight: insets.right }]}>
+      <View style={[styles.header, { paddingTop: insets.top + 8 }]}>
+        <Text style={styles.headerTitle} accessibilityRole="header">设置</Text>
       </View>
 
       <ScrollView
@@ -362,9 +361,9 @@ export default function SettingsScreen() {
                 disabled={refreshingAll || updating || subscriptions.length === 0}
               >
                 {refreshingAll ? (
-                  <ActivityIndicator size="small" color="#4A90E2" />
+                  <ActivityIndicator size="small" color={ui.accent} />
                 ) : (
-                  <Ionicons name="refresh" size={16} color="#4A90E2" />
+                  <Ionicons name="refresh" size={16} color={ui.accent} />
                 )}
                 <Text style={styles.headerActionText}>全部刷新</Text>
               </TouchableOpacity>
@@ -373,7 +372,7 @@ export default function SettingsScreen() {
                 onLongPress={() => router.push('/extensions')}
                 onPress={() => router.push('/add-subscription')}
               >
-                <Ionicons name="add" size={18} color="#4A90E2" />
+                <Ionicons name="add" size={18} color={ui.accent} />
                 <Text style={styles.headerActionText}>添加订阅</Text>
               </TouchableOpacity>
             </View>
@@ -387,12 +386,12 @@ export default function SettingsScreen() {
               accessibilityState={{ expanded: showRefreshModes }}
             >
               <View style={styles.rowLeft}>
-                <Ionicons name="time-outline" size={20} color="#4A90E2" />
+                <Ionicons name="time-outline" size={20} color={ui.accent} />
                 <Text style={styles.rowText}>自动刷新</Text>
               </View>
               <View style={styles.rowRight}>
                 <Text style={styles.rowValue}>{subscriptionRefreshModes.find(([mode]) => mode === autoRefresh)?.[1]}</Text>
-                <Ionicons name={showRefreshModes ? 'chevron-up' : 'chevron-down'} size={18} color="#CCC" />
+                <Ionicons name={showRefreshModes ? 'chevron-up' : 'chevron-down'} size={18} color={ui.secondary} />
               </View>
             </TouchableOpacity>
             {showRefreshModes && subscriptionRefreshModes.map(([mode, label]) => (
@@ -404,7 +403,7 @@ export default function SettingsScreen() {
                 accessibilityState={{ checked: autoRefresh === mode }}
               >
                 <Text style={styles.rowText}>{label}</Text>
-                {autoRefresh === mode && <Ionicons name="checkmark" size={18} color="#4A90E2" />}
+                {autoRefresh === mode && <Ionicons name="checkmark" size={18} color={ui.accent} />}
               </TouchableOpacity>
             ))}
             {subscriptions.length > 0 && <View style={styles.divider} />}
@@ -419,7 +418,7 @@ export default function SettingsScreen() {
                     <Ionicons
                       name="list"
                       size={20}
-                      color={subscription.enabled ? '#4A90E2' : '#999'}
+                      color={subscription.enabled ? ui.accent : ui.secondary}
                     />
                     <Text style={styles.rowText} numberOfLines={1}>
                       {subscription.name}
@@ -437,7 +436,7 @@ export default function SettingsScreen() {
                     <Ionicons
                       name="chevron-forward"
                       size={18}
-                      color="#CCC"
+                      color={ui.secondary}
                     />
                   </View>
                 </TouchableOpacity>
@@ -446,6 +445,10 @@ export default function SettingsScreen() {
               </React.Fragment>
             ))}
           </View>
+        </View>
+
+        <View style={styles.section}>
+          <View style={styles.card}><TmdbSettings /></View>
         </View>
 
         <View style={styles.section}>
@@ -460,10 +463,10 @@ export default function SettingsScreen() {
               onPress={() => router.push('/source-diagnostics')}
             >
               <View style={styles.rowLeft}>
-                <Ionicons name="analytics-outline" size={20} color="#4A90E2" />
+                <Ionicons name="analytics-outline" size={20} color={ui.accent} />
                 <Text style={styles.rowText}>影视源与扩展管理</Text>
               </View>
-              <Ionicons name="chevron-forward" size={18} color="#CCC" />
+              <Ionicons name="chevron-forward" size={18} color={ui.secondary} />
             </TouchableOpacity>
             <View style={styles.divider} />
             <TouchableOpacity
@@ -472,10 +475,10 @@ export default function SettingsScreen() {
               onPress={() => router.push('/quickjs-diagnostics')}
             >
               <View style={styles.rowLeft}>
-                <Ionicons name="code-slash-outline" size={20} color="#4A90E2" />
+                <Ionicons name="code-slash-outline" size={20} color={ui.accent} />
                 <Text style={styles.rowText}>JavaScript / QuickJS 诊断</Text>
               </View>
-              <Ionicons name="chevron-forward" size={18} color="#CCC" />
+              <Ionicons name="chevron-forward" size={18} color={ui.secondary} />
             </TouchableOpacity>
             <View style={styles.divider} />
             <TouchableOpacity
@@ -484,241 +487,214 @@ export default function SettingsScreen() {
               onPress={() => router.push('/cpython-diagnostics')}
             >
               <View style={styles.rowLeft}>
-                <Ionicons name="terminal-outline" size={20} color="#4A90E2" />
+                <Ionicons name="terminal-outline" size={20} color={ui.accent} />
                 <Text style={styles.rowText}>Python / CPython 诊断</Text>
               </View>
-              <Ionicons name="chevron-forward" size={18} color="#CCC" />
+              <Ionicons name="chevron-forward" size={18} color={ui.secondary} />
             </TouchableOpacity>
           </View>
         </View>
       </ScrollView>
 
-      <Modal
-        visible={selectedSubscription !== null}
-        transparent
-        animationType="slide"
-        statusBarTranslucent
-        onRequestClose={closeSubscriptionManager}
-      >
-        <View style={styles.modalRoot}>
-          <TouchableOpacity
-            activeOpacity={1}
-            style={styles.modalBackdrop}
-            onPress={closeSubscriptionManager}
-          />
-
-          <KeyboardAvoidingView
-            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-            style={styles.keyboardContainer}
+      <FormSheet title="订阅管理" visible={selectedSubscription !== null} busy={saving || updating} onClose={closeSubscriptionManager}>
+        {selectedSubscription && (
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={styles.sheetContent}
           >
-            <View style={styles.sheet}>
-              <View style={styles.sheetHandle} />
+            <Text style={styles.fieldLabel}>订阅名称</Text>
+            <TextInput
+              value={editName}
+              onChangeText={setEditName}
+              placeholder="请输入订阅名称"
+              placeholderTextColor={ui.secondary}
+              style={styles.input}
+              editable={!saving && !updating}
+              maxLength={80}
+              autoCapitalize="none"
+            />
 
-              <View style={styles.sheetHeader}>
-                <Text style={styles.sheetTitle}>订阅管理</Text>
+            <Text style={styles.fieldLabel}>{localFileName ? '本地配置' : '订阅地址'}</Text>
+            <TextInput
+              value={localFileName ?? editUrl}
+              onChangeText={setEditUrl}
+              placeholder="请输入 HTTP 或 HTTPS 订阅地址"
+              placeholderTextColor={ui.secondary}
+              style={[styles.input, styles.urlInput]}
+              editable={!localFileName && !saving && !updating}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              multiline
+            />
+
+            <View style={styles.subscriptionStatus}>
+              <Text style={styles.statusText}>
+                当前包含 {selectedSubscription.source_count} 个影视源
+              </Text>
+              <Text style={styles.statusText}>
+                最近刷新：{selectedSubscription.last_synced_at
+                  ? new Date(selectedSubscription.last_synced_at).toLocaleString()
+                  : '尚未刷新'}
+              </Text>
+              {selectedSubscription.last_error ? (
+                <Text style={styles.statusError}>
+                  最近错误：{selectedSubscription.last_error}
+                </Text>
+              ) : null}
+            </View>
+
+            <TouchableOpacity
+              style={[styles.refreshButton, (saving || updating) && styles.disabledButton]}
+              disabled={saving || updating}
+              onPress={handleRefresh}
+            >
+              {updating ? (
+                <ActivityIndicator color={ui.accent} />
+              ) : (
+                <>
+                  <Ionicons name="refresh" size={18} color={ui.accent} />
+                  <Text style={styles.refreshButtonText}>{localFileName ? (isLocalScriptSubscription(selectedSubscription.url) ? '替换脚本' : '替换配置文件') : '立即刷新订阅'}</Text>
+                </>
+              )}
+            </TouchableOpacity>
+
+            {!localFileName && <TouchableOpacity
+              style={styles.refreshButton}
+              disabled={saving || updating}
+              onPress={shareSubscription}
+            >
+              <Ionicons name="share-outline" size={18} color={ui.accent} />
+              <Text style={styles.refreshButtonText}>分享订阅链接</Text>
+            </TouchableOpacity>}
+            {settingsSource?.subscription_id === selectedSubscription.id && <TouchableOpacity
+              style={styles.refreshButton}
+              disabled={saving || updating || openingSettings}
+              onPress={openSourceSettings}
+            >
+              <Ionicons name="settings-outline" size={18} color={ui.accent} />
+              <Text style={styles.refreshButtonText}>{openingSettings ? '正在打开配置中心…' : 'CatPawOpen 配置中心'}</Text>
+            </TouchableOpacity>}
+
+            {selectedSubscription.enabled === 1 && <TouchableOpacity style={styles.refreshButton} onPress={() => {
+              setSelectedSubscription(null);
+              router.push({ pathname: '/search', params: { subscriptionId: String(selectedSubscription.id) } });
+            }}>
+              <Ionicons name="search-outline" size={18} color={ui.accent} />
+              <Text style={styles.refreshButtonText}>搜索此订阅</Text>
+            </TouchableOpacity>}
+
+            <TouchableOpacity style={styles.refreshButton} onPress={() => {
+              setSelectedSubscription(null);
+              router.push({ pathname: '/advanced-source-diagnostics', params: { subscriptionId: String(selectedSubscription.id) } });
+            }}>
+              <Ionicons name="pulse-outline" size={18} color={ui.accent} />
+              <Text style={styles.refreshButtonText}>检测此订阅的片源</Text>
+            </TouchableOpacity>
+
+            <View style={styles.managerRow}>
+              <View style={styles.managerTextGroup}>
+                <Text style={styles.managerTitle}>启用订阅</Text>
+                <Text style={styles.managerDescription}>
+                  单独控制该订阅是否启用
+                </Text>
+              </View>
+              <Switch
+                value={selectedSubscription.enabled === 1}
+                onValueChange={handleToggle}
+                disabled={saving || updating}
+                trackColor={{ false: ui.separator, true: ui.accent }}
+              />
+            </View>
+
+            <View style={styles.orderSection}>
+              <Text style={styles.fieldLabel}>订阅顺序</Text>
+              <View style={styles.orderButtons}>
                 <TouchableOpacity
-                  onPress={closeSubscriptionManager}
-                  disabled={saving || updating}
-                  hitSlop={10}
+                  style={[
+                    styles.orderButton,
+                    (selectedIndex <= 0 || updating || saving) &&
+                      styles.disabledButton,
+                  ]}
+                  disabled={selectedIndex <= 0 || updating || saving}
+                  onPress={() => handleMove('up')}
                 >
-                  <Ionicons name="close" size={24} color="#666" />
+                  <Ionicons name="arrow-up" size={18} color={ui.accent} />
+                  <Text style={styles.orderButtonText}>上移</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[
+                    styles.orderButton,
+                    (selectedIndex < 0 ||
+                      selectedIndex >= subscriptions.length - 1 ||
+                      updating ||
+                      saving) &&
+                      styles.disabledButton,
+                  ]}
+                  disabled={
+                    selectedIndex < 0 ||
+                    selectedIndex >= subscriptions.length - 1 ||
+                    updating ||
+                    saving
+                  }
+                  onPress={() => handleMove('down')}
+                >
+                  <Ionicons
+                    name="arrow-down"
+                    size={18}
+                    color={ui.accent}
+                  />
+                  <Text style={styles.orderButtonText}>下移</Text>
                 </TouchableOpacity>
               </View>
-
-              {selectedSubscription && (
-                <ScrollView
-                  keyboardShouldPersistTaps="handled"
-                  showsVerticalScrollIndicator={false}
-                  contentContainerStyle={styles.sheetContent}
-                >
-                  <Text style={styles.fieldLabel}>订阅名称</Text>
-                  <TextInput
-                    value={editName}
-                    onChangeText={setEditName}
-                    placeholder="请输入订阅名称"
-                    placeholderTextColor="#AAA"
-                    style={styles.input}
-                    editable={!saving && !updating}
-                    maxLength={80}
-                    autoCapitalize="none"
-                  />
-
-                  <Text style={styles.fieldLabel}>{localFileName ? '本地配置' : '订阅地址'}</Text>
-                  <TextInput
-                    value={localFileName ?? editUrl}
-                    onChangeText={setEditUrl}
-                    placeholder="请输入 HTTP 或 HTTPS 订阅地址"
-                    placeholderTextColor="#AAA"
-                    style={[styles.input, styles.urlInput]}
-                    editable={!localFileName && !saving && !updating}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    keyboardType="url"
-                    multiline
-                  />
-
-                  <View style={styles.subscriptionStatus}>
-                    <Text style={styles.statusText}>
-                      当前包含 {selectedSubscription.source_count} 个影视源
-                    </Text>
-                    <Text style={styles.statusText}>
-                      最近刷新：{selectedSubscription.last_synced_at
-                        ? new Date(selectedSubscription.last_synced_at).toLocaleString()
-                        : '尚未刷新'}
-                    </Text>
-                    {selectedSubscription.last_error ? (
-                      <Text style={styles.statusError}>
-                        最近错误：{selectedSubscription.last_error}
-                      </Text>
-                    ) : null}
-                  </View>
-
-                  <TouchableOpacity
-                    style={[styles.refreshButton, (saving || updating) && styles.disabledButton]}
-                    disabled={saving || updating}
-                    onPress={handleRefresh}
-                  >
-                    {updating ? (
-                      <ActivityIndicator color="#4A90E2" />
-                    ) : (
-                      <>
-                        <Ionicons name="refresh" size={18} color="#4A90E2" />
-                        <Text style={styles.refreshButtonText}>{localFileName ? (isLocalScriptSubscription(selectedSubscription.url) ? '替换脚本' : '替换配置文件') : '立即刷新订阅'}</Text>
-                      </>
-                    )}
-                  </TouchableOpacity>
-
-                  {!localFileName && <TouchableOpacity
-                    style={styles.refreshButton}
-                    disabled={saving || updating}
-                    onPress={shareSubscription}
-                  >
-                    <Ionicons name="share-outline" size={18} color="#4A90E2" />
-                    <Text style={styles.refreshButtonText}>分享订阅链接</Text>
-                  </TouchableOpacity>}
-                  {settingsSource?.subscription_id === selectedSubscription.id && <TouchableOpacity
-                    style={styles.refreshButton}
-                    disabled={saving || updating || openingSettings}
-                    onPress={openSourceSettings}
-                  >
-                    <Ionicons name="settings-outline" size={18} color="#4A90E2" />
-                    <Text style={styles.refreshButtonText}>{openingSettings ? '正在打开配置中心…' : 'CatPawOpen 配置中心'}</Text>
-                  </TouchableOpacity>}
-
-                  <View style={styles.managerRow}>
-                    <View style={styles.managerTextGroup}>
-                      <Text style={styles.managerTitle}>启用订阅</Text>
-                      <Text style={styles.managerDescription}>
-                        单独控制该订阅是否启用
-                      </Text>
-                    </View>
-                    <Switch
-                      value={selectedSubscription.enabled === 1}
-                      onValueChange={handleToggle}
-                      disabled={saving || updating}
-                      trackColor={{ false: '#D5D5D5', true: '#4A90E2' }}
-                    />
-                  </View>
-
-                  <View style={styles.orderSection}>
-                    <Text style={styles.fieldLabel}>订阅顺序</Text>
-                    <View style={styles.orderButtons}>
-                      <TouchableOpacity
-                        style={[
-                          styles.orderButton,
-                          (selectedIndex <= 0 || updating || saving) &&
-                            styles.disabledButton,
-                        ]}
-                        disabled={selectedIndex <= 0 || updating || saving}
-                        onPress={() => handleMove('up')}
-                      >
-                        <Ionicons name="arrow-up" size={18} color="#4A90E2" />
-                        <Text style={styles.orderButtonText}>上移</Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        style={[
-                          styles.orderButton,
-                          (selectedIndex < 0 ||
-                            selectedIndex >= subscriptions.length - 1 ||
-                            updating ||
-                            saving) &&
-                            styles.disabledButton,
-                        ]}
-                        disabled={
-                          selectedIndex < 0 ||
-                          selectedIndex >= subscriptions.length - 1 ||
-                          updating ||
-                          saving
-                        }
-                        onPress={() => handleMove('down')}
-                      >
-                        <Ionicons
-                          name="arrow-down"
-                          size={18}
-                          color="#4A90E2"
-                        />
-                        <Text style={styles.orderButtonText}>下移</Text>
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-
-                  <TouchableOpacity
-                    style={[
-                      styles.saveButton,
-                      (saving || updating) && styles.disabledButton,
-                    ]}
-                    disabled={saving || updating}
-                    onPress={handleSave}
-                  >
-                    {saving ? (
-                      <ActivityIndicator color="#FFF" />
-                    ) : (
-                      <Text style={styles.saveButtonText}>保存修改</Text>
-                    )}
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[
-                      styles.deleteButton,
-                      (saving || updating) && styles.disabledButton,
-                    ]}
-                    disabled={saving || updating}
-                    onPress={handleDelete}
-                  >
-                    <Ionicons name="trash-outline" size={18} color="#FF6B6B" />
-                    <Text style={styles.deleteButtonText}>删除此订阅</Text>
-                  </TouchableOpacity>
-
-                  {updating && (
-                    <ActivityIndicator
-                      style={styles.loading}
-                      color="#4A90E2"
-                    />
-                  )}
-                </ScrollView>
-              )}
             </View>
-          </KeyboardAvoidingView>
-        </View>
-      </Modal>
+
+            <TouchableOpacity
+              style={[
+                styles.saveButton,
+                (saving || updating) && styles.disabledButton,
+              ]}
+              disabled={saving || updating}
+              onPress={handleSave}
+            >
+              {saving ? (
+                <ActivityIndicator color="#FFF" />
+              ) : (
+                <Text style={styles.saveButtonText}>保存修改</Text>
+              )}
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.deleteButton,
+                (saving || updating) && styles.disabledButton,
+              ]}
+              disabled={saving || updating}
+              onPress={handleDelete}
+            >
+              <Ionicons name="trash-outline" size={18} color={ui.danger} />
+              <Text style={styles.deleteButtonText}>删除此订阅</Text>
+            </TouchableOpacity>
+
+            {updating && (
+              <ActivityIndicator
+                style={styles.loading}
+                color={ui.accent}
+              />
+            )}
+          </ScrollView>
+        )}
+      </FormSheet>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#F5F5F5' },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    fontSize: 30,
-    fontWeight: 'bold',
-    alignItems: 'center',
-    paddingTop: 60,
-    paddingHorizontal: 20,
-    paddingBottom: 20,
-  },
-  headerTitle: { fontSize: 18, fontWeight: 'bold' },
+  container: { flex: 1, backgroundColor: ui.page },
+  header: { paddingHorizontal: 20, paddingBottom: 16 },
+  headerTitle: { fontSize: 34, fontWeight: '700', color: ui.text },
   section: { marginBottom: 25 },
   sectionHeader: {
     flexDirection: 'row',
@@ -730,18 +706,17 @@ const styles = StyleSheet.create({
   sectionTitle: {
     fontSize: 16,
     fontWeight: 'bold',
-    paddingHorizontal: 20,
-    marginBottom: 10,
+    color: ui.text,
   },
   card: {
-    backgroundColor: '#fff',
+    backgroundColor: ui.surface,
     borderRadius: 15,
     marginHorizontal: 20,
     overflow: 'hidden',
   },
   sectionActions: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  headerAction: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 8, paddingHorizontal: 4 },
-  headerActionText: { fontSize: 13, color: '#4A90E2', fontWeight: '500' },
+  headerAction: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 44, paddingHorizontal: 4 },
+  headerActionText: { fontSize: 13, color: ui.accent, fontWeight: '500' },
   row: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -750,45 +725,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 15,
   },
   rowLeft: { flexDirection: 'row', alignItems: 'center', flex: 1 },
-  rowText: { fontSize: 16, marginLeft: 15, flexShrink: 1 },
+  rowText: { fontSize: 16, color: ui.text, marginLeft: 15, flexShrink: 1 },
   rowRight: { flexDirection: 'row', alignItems: 'center' },
-  rowValue: { color: '#999', marginRight: 10 },
-  divider: { height: 1, backgroundColor: '#F0F0F0', marginLeft: 50 },
+  rowValue: { color: ui.secondary, marginRight: 10 },
+  divider: { height: 1, backgroundColor: ui.separator, marginLeft: 50 },
 
-  modalRoot: { flex: 1, justifyContent: 'flex-end' },
-  modalBackdrop: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(0,0,0,0.35)',
-  },
-  keyboardContainer: { justifyContent: 'flex-end' },
-  sheet: {
-    backgroundColor: '#F5F5F5',
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
-    maxHeight: '88%',
-    paddingBottom: Platform.OS === 'ios' ? 30 : 20,
-  },
-  sheetHandle: {
-    width: 38,
-    height: 5,
-    borderRadius: 3,
-    backgroundColor: '#D0D0D0',
-    alignSelf: 'center',
-    marginTop: 10,
-    marginBottom: 8,
-  },
-  sheetHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 22,
-    paddingVertical: 12,
-  },
-  sheetTitle: { fontSize: 18, fontWeight: 'bold', color: '#222' },
   sheetContent: { paddingHorizontal: 22, paddingBottom: 20 },
   fieldLabel: {
     fontSize: 14,
-    color: '#555',
+    color: ui.secondary,
     fontWeight: '600',
     marginTop: 14,
     marginBottom: 8,
@@ -797,65 +742,65 @@ const styles = StyleSheet.create({
     minHeight: 46,
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: '#E5E5E5',
-    backgroundColor: '#FFF',
+    borderColor: ui.separator,
+    backgroundColor: ui.surface,
     paddingHorizontal: 13,
     paddingVertical: 10,
     fontSize: 15,
-    color: '#222',
+    color: ui.text,
   },
   urlInput: { minHeight: 68, textAlignVertical: 'top' },
   subscriptionStatus: {
-    backgroundColor: '#F7F8FA',
+    backgroundColor: ui.fill,
     borderRadius: 12,
     padding: 12,
     marginTop: 8,
     marginBottom: 12,
     gap: 5,
   },
-  statusText: { fontSize: 12, color: '#777', lineHeight: 18 },
-  statusError: { fontSize: 12, color: '#D9534F', lineHeight: 18 },
+  statusText: { fontSize: 12, color: ui.secondary, lineHeight: 18 },
+  statusError: { fontSize: 12, color: ui.danger, lineHeight: 18 },
   refreshButton: {
     minHeight: 44,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#B8D5F3',
+    borderColor: ui.separator,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
     marginBottom: 18,
   },
-  refreshButtonText: { color: '#4A90E2', fontSize: 14, fontWeight: '600' },
+  refreshButtonText: { color: ui.accent, fontSize: 14, fontWeight: '600' },
   managerRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingVertical: 16,
     borderBottomWidth: 1,
-    borderBottomColor: '#EAEAEA',
+    borderBottomColor: ui.separator,
   },
   managerTextGroup: { flex: 1 },
-  managerTitle: { fontSize: 15, color: '#222', fontWeight: '600' },
-  managerDescription: { fontSize: 12, color: '#999', marginTop: 4 },
+  managerTitle: { fontSize: 15, color: ui.text, fontWeight: '600' },
+  managerDescription: { fontSize: 12, color: ui.secondary, marginTop: 4 },
   orderSection: { marginTop: 4 },
   orderButtons: { flexDirection: 'row', gap: 12 },
   orderButton: {
     flex: 1,
     height: 44,
     borderRadius: 10,
-    backgroundColor: '#EAF3FC',
+    backgroundColor: ui.fill,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 7,
   },
-  orderButtonText: { fontSize: 14, color: '#4A90E2', fontWeight: '600' },
+  orderButtonText: { fontSize: 14, color: ui.accent, fontWeight: '600' },
   disabledButton: { opacity: 0.4 },
   saveButton: {
     height: 48,
     borderRadius: 12,
-    backgroundColor: '#4A90E2',
+    backgroundColor: ui.accentFill,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 24,
@@ -864,15 +809,15 @@ const styles = StyleSheet.create({
   deleteButton: {
     height: 46,
     borderRadius: 12,
-    backgroundColor: '#FFF',
+    backgroundColor: ui.surface,
     borderWidth: 1,
-    borderColor: '#F2DADA',
+    borderColor: ui.separator,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
     marginTop: 12,
   },
-  deleteButtonText: { fontSize: 15, color: '#FF6B6B', fontWeight: '600' },
+  deleteButtonText: { fontSize: 15, color: ui.danger, fontWeight: '600' },
   loading: { marginTop: 12 },
 });

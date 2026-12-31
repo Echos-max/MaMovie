@@ -8,7 +8,7 @@
                  "scheme":  "marcomovie",
                  "userInterfaceStyle":  "automatic",
                  "ios":  {
-                             "icon":  "./assets/Appicon/icon.jpeg",
+                             "icon":  "./assets/images/Appicon/icon.jpeg",
                              "bundleIdentifier":  "com.guinn.marcomovie",
                              "deploymentTarget":  "16.4",
                              "infoPlist":  {

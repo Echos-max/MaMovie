@@ -10,6 +10,8 @@ import { pythonSpiderAdapter } from './source-adapters/python-spider-adapter';
 import { drpyAdapter } from './source-adapters/drpy-adapter';
 import { cspAdapter, setCspScriptRuntimeProbe } from './source-adapters/csp-adapter';
 import { catPawAdapter } from './source-adapters/catpaw-adapter';
+import { mediaPlaylistAdapter } from './source-adapters/media-playlist-adapter';
+import { telegramAdapter } from './source-adapters/telegram-adapter';
 
 setCspScriptRuntimeProbe(javascriptSpiderRuntimeAvailable);
 
@@ -40,3 +42,5 @@ registerSourceAdapter(pythonSpiderAdapter);
 registerSourceAdapter(drpyAdapter);
 registerSourceAdapter(cspAdapter);
 registerSourceAdapter(catPawAdapter);
+registerSourceAdapter(mediaPlaylistAdapter);
+registerSourceAdapter(telegramAdapter);

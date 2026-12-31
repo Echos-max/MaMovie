@@ -8,6 +8,8 @@ import { ikanbotPort } from './ikanbot-csp-port';
 import { tuxiaobeiPort } from './tuxiaobei-csp-port';
 import { hongguoPort } from './hongguo-csp-port';
 import { hemaPort } from './hema-csp-port';
+import { babybusPort } from './babybus-csp-port';
+import { qingtingPort } from './qingting-csp-port';
 import { cctvDramaApi, cctvLibraryApi } from '../cctv-drama-source';
 import { cctvDramaPort, cctvLibraryPort } from './cctv-drama-port';
 
@@ -430,6 +432,8 @@ export function publicPort(source: MovieSourceRecord): CspPortAdapter | undefine
     case 'csp_wexaiikanbotguard': return ikanbotPort;
     case 'csp_childrenaitutuguard':
     case 'csp_tuxiaobei': return tuxiaobeiPort;
+    case 'csp_childrenaibaobaoguard': return babybusPort;
+    case 'csp_musicaiqingtingguard': return qingtingPort;
     case 'csp_newdoubanguard':
     case 'csp_newdouban': return douban;
     case 'csp_biliguard':

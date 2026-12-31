@@ -39,6 +39,11 @@ function resolvePort(source: MovieSourceRecord) {
   if (source.csp_route === 'builtin') return independent ?? catalogFallback;
   if (!api) {
     if (independent?.getCapabilities(source).catalog.status === 'supported') return independent;
+    // This specific plugin builds its API base from ext. A subscription with
+    // no ext can still use the public catalog and later match a playable source.
+    if (catalogFallback && /^(?:null|""|\{\s*\}|\[\s*\])?$/.test(source.ext_json?.trim() ?? '')) {
+      return catalogFallback;
+    }
     return bundledCspPort(source) ?? gatewayCspPort(source) ?? independent ?? catalogFallback;
   }
   // Select before calling any operation: don't route remote item IDs into a
@@ -47,11 +52,9 @@ function resolvePort(source: MovieSourceRecord) {
   const native = bundledCspPort(source);
   if (!runtimeReady) {
     if (independent?.getCapabilities(source).catalog.status === 'supported') return independent;
-    if (!native) {
-      const gateway = gatewayCspPort(source);
-      if (gateway) return gateway;
-      if (catalogFallback) return catalogFallback;
-    }
+    if (native) return withCspJarFallback(native, native, true);
+    const alternative = gatewayCspPort(source) ?? catalogFallback;
+    if (alternative) return alternative;
   }
   const remote = { ...source, api };
   const adapter = async () => (await import('./javascript-spider-adapter')).javascriptSpiderAdapter;
@@ -72,7 +75,7 @@ function resolvePort(source: MovieSourceRecord) {
     getDetail: async (_: MovieSourceRecord, item: MovieItem) => (await adapter()).getDetail!(remote, item),
     getPlayback: async (_: MovieSourceRecord, episode: MovieEpisode) => (await adapter()).getPlayback!(remote, episode),
   };
-  return withCspJarFallback(port, native, Boolean(native && !runtimeReady));
+  return withCspJarFallback(port, native);
 }
 
 function requirePort(source: MovieSourceRecord, entryId?: string) {

@@ -1,9 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   AppState,
+  BackHandler,
+  Image,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -11,11 +14,9 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { BlurView } from 'expo-blur';
-import { LinearGradient } from 'expo-linear-gradient';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { StatusBar } from 'expo-status-bar';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 
 import { getSourceMovieDetail, getSourcePlayback } from '@/services/source-adapter-runtime';
 import { listMovieSourceRuntimeInfo } from '@/services/source-library';
@@ -24,9 +25,10 @@ import { readPlayerOptions, readSkipTimes, readWatchProgress, savePlayerOptions,
 import type { MovieEpisode, MovieItem, PlaybackResult, PlaybackVariant } from '@/types/source-adapter';
 import { playbackForRoute, releasePlayback, type MediaPlayback } from '../services/playback-session';
 import { movieAliasesFromRoute, parseWorkTitle } from '@/services/movie-identity';
-import { chooseEngine, defaultOptions, normalizeOptions, normalizeSkipTimes, skipWindow, type PlayerOptions, type PlaybackEngine, type SkipTimes } from '@/services/player-options';
+import { availableEngine, defaultOptions, normalizeOptions, normalizeSkipTimes, playbackEngineNames, playbackRates, skipMarkers, skipWindow, type PlayerOptions, type PlaybackEngine, type SkipTimes } from '@/services/player-options';
 import { PlayerEpisodes } from '@/components/player/episodes';
 import { PlayerGestures } from '@/components/player/gestures';
+import { GlassSurface } from '@/components/liquid-glass';
 import { mediaDescription, OptionsPanel, type ResizeMode } from '@/components/player/options-panel';
 import { TimedOverlay, type TextLayer } from '@/components/player/timed-overlay';
 import { TrackPanel } from '@/components/player/track-panel';
@@ -35,6 +37,7 @@ import { resolveAlternateSource, resolveFallback, searchAlternates, type Alterna
 import {
   MarcoAVPlayerView,
   MarcoRoutePicker,
+  aetherSupported,
   mpvSupported,
   type MarcoAVPlayerError,
   type MarcoAVPlayerRef,
@@ -97,32 +100,6 @@ function formatTime(value: number): string {
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
-const PLAYBACK_RATES = [1, 1.25, 1.5, 2, 0.5, 0.75];
-
-function GlassSurface({ radius = 22 }: { radius?: number }) {
-  return (
-    <>
-      <BlurView
-        intensity={48}
-        tint="dark"
-        style={[StyleSheet.absoluteFill, { borderRadius: radius }]}
-        pointerEvents="none"
-      />
-      <LinearGradient
-        colors={[
-          'rgba(255,255,255,0.24)',
-          'rgba(255,255,255,0.08)',
-          'rgba(255,255,255,0.02)',
-        ]}
-        locations={[0, 0.48, 1]}
-        start={{ x: 0.1, y: 0 }}
-        end={{ x: 0.9, y: 1 }}
-        style={[StyleSheet.absoluteFill, { borderRadius: radius }]}
-        pointerEvents="none"
-      />
-    </>
-  );
-}
 
 type EpisodeChange = {
   url: string;
@@ -138,9 +115,16 @@ type EpisodeChange = {
   resumePosition: string;
   playbackRate: number;
   autoNext: boolean;
+  pauseOnOpen?: boolean;
 };
 
 export default function PlayerScreen() {
+  useFocusEffect(useCallback(() => {
+    if (Platform.OS !== 'android') return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => true);
+    return () => subscription.remove();
+  }, []));
+
   const playbackId = getRouteString(useLocalSearchParams<{ playbackId?: string }>().playbackId);
   const [initialMedia] = useState(() => playbackForRoute(playbackId));
   useEffect(() => () => releasePlayback(playbackId), [playbackId]);
@@ -264,7 +248,8 @@ function EpisodePlayer({ change, onChange, session }: {
   const [isBuffering, setIsBuffering] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
   const [scrubPercent, setScrubPercent] = useState<number | null>(null);
-  const progressWidth = useRef(0);
+  const [frame, setFrame] = useState<{ bucket: number; uri: string; videoUrl: string }>();
+  const [progressWidth, setProgressWidth] = useState(0);
   const [duration, setDuration] = useState(0);
   const [seekableStart, setSeekableStart] = useState(0);
   const [seekableEnd, setSeekableEnd] = useState(0);
@@ -282,8 +267,20 @@ function EpisodePlayer({ change, onChange, session }: {
   const [moreControls, setMoreControls] = useState(false);
   const [picture, setPicture] = useState<PlayerPictureState>({ available: false, active: false });
   const [media, setMedia] = useState<PlayerMediaInfo>();
-  const initialEngine = mpvSupported ? chooseEngine(options.defaultEngine, videoUrl) : 'avplayer';
+  const initialEngine = availableEngine(options.defaultEngine, videoUrl, mpvSupported, aetherSupported);
   const [engine, setEngine] = useState<PlaybackEngine>(initialEngine);
+  const [detectingAudio, setDetectingAudio] = useState(false);
+  const previewBucket = scrubPercent !== null && duration > 0 ? Math.floor(duration * scrubPercent / 200) : null;
+  useEffect(() => {
+    if (previewBucket === null || engine === 'mpv') return;
+    let active = true;
+    const task = setTimeout(() => {
+      void playerRef.current?.previewFrame?.(previewBucket * 2).then(uri => {
+        if (active && uri) setFrame({ bucket: previewBucket, uri, videoUrl });
+      }).catch(() => {});
+    }, 150);
+    return () => { active = false; clearTimeout(task); };
+  }, [engine, previewBucket, videoUrl]);
   const engineTried = useRef(false);
   const generation = useRef(0);
   const [skip, setSkip] = useState<SkipTimes>({ intro: 0, outro: 0 });
@@ -312,6 +309,9 @@ function EpisodePlayer({ change, onChange, session }: {
   const lastQueuedPositionRef = useRef(-10);
   const resumeAppliedRef = useRef(false);
   const saveProgressOnUnmountRef = useRef<(() => Promise<void>) | null>(null);
+  const picturePlans = useRef<EpisodeChange[]>([]);
+  const resumingPicture = useRef(false);
+  const resumePictureRef = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => {
     if (!sourceId || !movieId || !session.options) return;
@@ -327,10 +327,10 @@ function EpisodePlayer({ change, onChange, session }: {
   }, [sourceId, movieId]);
 
   useEffect(() => {
-    if (!hudVisible || !isPlaying || scrubPercent !== null || panel || sourceChoices || playbackError) return;
+    if (!hudVisible || !isPlaying || scrubPercent !== null || panel || sourceChoices || playbackError || moreControls) return;
     const timer = setTimeout(() => setHudVisible(false), 3600);
     return () => clearTimeout(timer);
-  }, [hudVisible, interaction, isPlaying, scrubPercent, panel, sourceChoices, playbackError]);
+  }, [hudVisible, interaction, isPlaying, scrubPercent, panel, sourceChoices, playbackError, moreControls]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(''), 2800);
@@ -379,16 +379,22 @@ function EpisodePlayer({ change, onChange, session }: {
   }
 
   function selectEngine(value: PlayerOptions['defaultEngine']) {
-    const next = mpvSupported ? chooseEngine(value, videoUrl) : 'avplayer';
+    const next = availableEngine(value, videoUrl, mpvSupported, aetherSupported);
     update({ defaultEngine: value });
     if (next !== engine || playbackError) requestEngine(next, false);
+  }
+
+  function toggleEnhancement(key: 'upscale' | 'fullDolbyVision') {
+    if (engine !== 'aether') return;
+    update({ [key]: !options[key] });
+    requestEngine('aether', false);
   }
 
   function selectVariant(variant: PlaybackVariant) {
     if (retrying.current || switching.current || variant.url === videoUrl) return;
     chosenQuality.current = variant.label;
     setRenewedPlayback({ url: variant.url, headers: variant.headers, variants });
-    requestEngine(mpvSupported ? chooseEngine(options.defaultEngine, variant.url) : 'avplayer', false);
+    requestEngine(availableEngine(options.defaultEngine, variant.url, mpvSupported, aetherSupported), false);
     setNotice('已选择 ' + variant.label);
     setPanel(undefined);
   }
@@ -465,7 +471,8 @@ function EpisodePlayer({ change, onChange, session }: {
     mounted.current = true;
     saveProgressOnUnmountRef.current = () => persistProgress(true);
     const listener = AppState.addEventListener('change', state => {
-      if (state !== 'active') void persistProgress(true);
+      if (state === 'active') void resumePictureRef.current();
+      else void persistProgress(true);
     });
     return () => {
       mounted.current = false;
@@ -486,6 +493,125 @@ function EpisodePlayer({ change, onChange, session }: {
       ...work, sourceKey: source.site_key,
     });
     return { source, detail, episodes: detail.episodes, current: findEpisode(detail.episodes, episodeId, episodeName, lineId) };
+  }
+
+  const canStagePicture = autoNext && engine === 'avplayer' && duration > 0 && !isLive;
+  useEffect(() => {
+    const player = playerRef.current;
+    if (!player?.stagePictureEpisodes || !sourceId || !movieId) return;
+    let cancelled = false;
+    if (!canStagePicture) {
+      void player.stagePictureEpisodes('[]').catch(() => undefined);
+      return;
+    }
+    async function prepare() {
+      if (!player) return;
+      const { source, episodes, current } = await loadEpisodeContext();
+      await skipLoad.current;
+      const plans: EpisodeChange[] = [];
+      const queue = [];
+      let cursor = current;
+      for (let index = 0; index < 2 && cursor && !cancelled; index++) {
+        const next = adjacentEpisode(episodes, cursor, 1);
+        if (!next) break;
+        const playback = await getSourcePlayback(source, next).catch(() => undefined);
+        if (!playback || playback.kind === 'web-page' || !/^https?:\/\//i.test(playback.url)) break;
+        const saved = await readWatchProgress(sourceId, movieId, next.id, next.lineId).catch(() => null);
+        const position = saved && !saved.completed && saved.episode_name === next.name ? saved.current_time : 0;
+        const start = Math.max(position, skipWindow(skipRef.current, durationRef.current)?.start ?? 0);
+        plans.push({
+          url: playback.url, headers: JSON.stringify(playback.headers ?? {}), variants: playback.variants,
+          episodeId: next.id, episodeName: next.name, lineId: next.lineId, lineName: next.lineName,
+          resumePosition: String(start), playbackRate, autoNext: true,
+        });
+        queue.push({ token: String(plans.length), url: playback.url, headers: playback.headers, start });
+        cursor = next;
+        if (cancelled || playerRef.current !== player) return;
+        picturePlans.current = [...plans];
+        const outro = skipWindow(skipRef.current, durationRef.current) ? skipRef.current.outro : 0;
+        await player.stagePictureEpisodes(JSON.stringify({ episodes: queue, outro }));
+      }
+    }
+    void prepare().catch(() => undefined);
+    return () => { cancelled = true; };
+    // The episode context is stable for this player instance.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attempt, canStagePicture, movieId, skip.intro, skip.outro, sourceId, videoUrl]);
+
+  async function resumePictureSequence() {
+    if (resumingPicture.current || !mounted.current || AppState.currentState !== 'active') return;
+    const player = playerRef.current;
+    if (!player?.pictureHandoff) return;
+    resumingPicture.current = true;
+    try {
+      const result = await player.pictureHandoff();
+      const next = result && picturePlans.current[Number(result.token) - 1];
+      if (!result || !next || !mounted.current || playerRef.current !== player) return;
+      saveProgressOnUnmountRef.current = null;
+      await saveQueueRef.current.catch(() => undefined);
+      const lastCompleted = result.completed.some(item => item.token === result.token);
+      for (const item of result.completed) {
+        const played = picturePlans.current[Number(item.token) - 1];
+        if (item.token !== 'initial' && !played) continue;
+        await saveWatchProgress({
+          sourceId, movieId, movieTitle, detailUrl, posterUrl: posterUrl || null, year: year || null,
+          episodeId: played?.episodeId ?? episodeId, episodeName: played?.episodeName ?? episodeName,
+          lineId: (played?.lineId ?? lineId) || null, lineName: (played?.lineName ?? lineName) || null,
+          completed: true, currentTime: item.duration, duration: item.duration,
+        }).catch(() => undefined);
+      }
+      if (mounted.current) onChange({
+        ...next, resumePosition: String(lastCompleted ? 0 : result.position), playbackRate, autoNext,
+        pauseOnOpen: lastCompleted,
+      });
+    } catch {
+      if (mounted.current) setNotice('暂时无法同步画中画的续播进度');
+    } finally {
+      resumingPicture.current = false;
+    }
+  }
+  useEffect(() => { resumePictureRef.current = resumePictureSequence; });
+
+  async function detectClipBoundaries() {
+    if (detectingAudio) return;
+    setDetectingAudio(true);
+    const attempt = generation.current;
+    const active = () => mounted.current && generation.current === attempt;
+    try {
+      const { source, episodes, current } = await loadEpisodeContext();
+      const neighbor = current && (adjacentEpisode(episodes, current, 1) ?? adjacentEpisode(episodes, current, -1));
+      const alternate = neighbor && await getSourcePlayback(source, neighbor);
+      if (!active()) return;
+      if (!alternate || alternate.kind === 'web-page') {
+        Alert.alert('无法识别片头片尾', '同一线路需要有另一集可以直接播放的视频。');
+        return;
+      }
+      const result = await playerRef.current?.detectRepeatedAudio?.(alternate.url, alternate.headers ?? {});
+      if (!active()) return;
+      if (!result?.intro && !result?.outro) {
+        Alert.alert('未识别到重复音频', '两集片头或片尾附近需要有至少 10 秒的相同音频。');
+        return;
+      }
+      Alert.alert('识别到重复音频', [
+        result.intro ? `片头约 ${result.intro} 秒` : '',
+        result.outro ? `片尾约 ${result.outro} 秒` : '',
+      ].filter(Boolean).join('\n'), [
+        { text: '取消', style: 'cancel' },
+        { text: '应用跳过时间', onPress: () => {
+          if (active()) updateSkip({ intro: result.intro || skipRef.current.intro, outro: result.outro || skipRef.current.outro });
+        } },
+      ]);
+    } catch (error) {
+      if (active()) {
+        const message = error instanceof Error ? error.message : '';
+        const limit = message.includes('128 MB') || message.includes('完整视频文件');
+        const explanation = limit ? '这个片源无法按时间读取音轨，下载分析的单集上限为 128 MB。'
+          : message.includes('HLS') ? '这条 HLS 点播暂时无法读取音轨。' : '请检查片源连接，或试用另一条线路。';
+        Alert.alert('无法读取剧集音轨', explanation);
+      }
+    } finally {
+      if (mounted.current) setDetectingAudio(false);
+    }
   }
 
   async function switchEpisode(step: -1 | 1 | MovieEpisode, automatic = false, keepPosition = false) {
@@ -512,6 +638,7 @@ function EpisodePlayer({ change, onChange, session }: {
       try {
         playback = await getSourcePlayback(source, next);
       } catch (error) {
+        if (!options.autoFallback) throw error;
         const active = () => mounted.current && AppState.currentState === 'active';
         const route = await resolveFallback({ ...work, aliases: detail.aliases ?? work.aliases }, next,
           active, { source, detail });
@@ -690,11 +817,14 @@ function EpisodePlayer({ change, onChange, session }: {
         retryTimer.current = setTimeout(retryPlayback, delay);
       }
       setIsBuffering(true);
-    } else if (error.engineFallback && mpvSupported && options.defaultEngine === 'auto'
+    } else if (error.engineFallback && (engine === 'aether' || (mpvSupported && options.defaultEngine === 'auto'))
         && !engineTried.current && AppState.currentState === 'active') {
-      requestEngine(engine === 'avplayer' ? 'mpv' : 'avplayer', true);
-    } else {
+      requestEngine((engine === 'avplayer' || engine === 'aether') && mpvSupported ? 'mpv' : 'avplayer', true);
+    } else if (options.autoFallback) {
       void tryAlternateLine(error.message);
+    } else {
+      setIsBuffering(false);
+      setPlaybackError(error.message);
     }
     setIsPlaying(false);
   }
@@ -709,7 +839,7 @@ function EpisodePlayer({ change, onChange, session }: {
     return () => clearTimeout(timer);
     // Do not restart the timeout on every progress tick.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [videoUrl, attempt, isBuffering, playbackError, recoveryMessage, engine]);
+  }, [videoUrl, attempt, isBuffering, playbackError, recoveryMessage, engine, options.autoFallback]);
 
   async function handleBack() {
     mounted.current = false;
@@ -736,7 +866,7 @@ function EpisodePlayer({ change, onChange, session }: {
         currentTimeRef.current = 0;
         introDone.current = false;
         ignoreTail.current = false;
-        if (engine === 'mpv') { requestEngine('mpv', engineTried.current); return; }
+        if (engine !== 'avplayer') { requestEngine(engine, engineTried.current); return; }
         await playerRef.current?.seekTo(0);
       }
       await playerRef.current?.play();
@@ -765,8 +895,7 @@ function EpisodePlayer({ change, onChange, session }: {
   }
 
   function progressPosition(locationX: number) {
-    const width = progressWidth.current;
-    return width > 0 ? Math.max(0, Math.min(100, locationX / width * 100)) : null;
+    return progressWidth > 0 ? Math.max(0, Math.min(100, locationX / progressWidth * 100)) : null;
   }
 
   async function seekToProgress(locationX: number) {
@@ -801,8 +930,8 @@ function EpisodePlayer({ change, onChange, session }: {
   }
 
   async function changePlaybackRate(value?: number, remember = true) {
-    const currentIndex = PLAYBACK_RATES.indexOf(playbackRate);
-    const nextRate = value ?? PLAYBACK_RATES[(currentIndex + 1) % PLAYBACK_RATES.length];
+    const currentIndex = playbackRates.findIndex(rate => rate === playbackRate);
+    const nextRate = value ?? playbackRates[(currentIndex + 1) % playbackRates.length];
     try {
       await playerRef.current?.setPlaybackRate(nextRate);
       if (!mounted.current) return;
@@ -881,7 +1010,8 @@ function EpisodePlayer({ change, onChange, session }: {
         await playerRef.current?.setPlaybackRate(playbackRate).catch(() => setPlaybackRate(1));
       }
       if (!mounted.current) return;
-      void startPlayback();
+      if (!change?.pauseOnOpen) void startPlayback();
+      else setIsBuffering(false);
     }
   }
 
@@ -907,6 +1037,8 @@ function EpisodePlayer({ change, onChange, session }: {
                 source={videoUrl}
                 headers={headers}
                 engine={engine}
+                upscale={options.upscale}
+                fullDolbyVision={options.fullDolbyVision}
                 resizeMode={resize}
                 volume={volume}
                 style={StyleSheet.absoluteFill}
@@ -977,12 +1109,13 @@ function EpisodePlayer({ change, onChange, session }: {
                 onPictureState={event => {
                   if (attempt !== generation.current) return;
                   setPicture(event.nativeEvent);
+                  if (!event.nativeEvent.active) void resumePictureRef.current();
                   if (event.nativeEvent.message) setNotice(event.nativeEvent.message);
                 }}
             />
         ) : null}
         {light < 1 && <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: '#000', opacity: 1 - light }]} />}
-        {(layer.subtitle || layer.danmaku) && <TimedOverlay layer={layer} current={currentTime} options={options}
+        {(layer.subtitle || layer.secondarySubtitle || layer.danmaku) && <TimedOverlay layer={layer} current={currentTime} options={options}
           speed={isPlaying && !isBuffering ? playbackRate : 0} controlsVisible={controlsVisible} />}
         <PlayerGestures locked={locked} tap={() => setHudVisible(value => !value)}
           toggle={() => void togglePlayback()} seek={time => void seek(time)}
@@ -1013,16 +1146,18 @@ function EpisodePlayer({ change, onChange, session }: {
                   onPress={handleBack}
                   style={styles.circleBtn}
                   accessibilityRole="button"
+                  accessibilityLabel="返回详情"
               >
-                <GlassSurface radius={22} />
+                <GlassSurface overMedia />
                 <Text style={styles.backIcon}>‹</Text>
               </Pressable>
               <View style={{ flex: 1 }}>
                 <Text style={styles.titleText} onLongPress={() => setMoreControls(value => !value)} numberOfLines={1}>{movieTitle || '正在播放'}{episodeName ? ` · ${episodeName}` : ''}</Text>
-                {moreControls && <Text style={styles.media} numberOfLines={1}>{[lineName, engine === 'mpv' ? 'MPV' : 'AVPlayer', mediaDescription(media)].filter(Boolean).join('  ·  ')}</Text>}
+                {moreControls && <Text style={styles.media} numberOfLines={1}>{[lineName, playbackEngineNames[engine], mediaDescription(media)].filter(Boolean).join('  ·  ')}</Text>}
               </View>
             </View>
             {moreControls && <View style={styles.topActions}>
+              <GlassSurface overMedia />
               {engine === 'avplayer' && MarcoRoutePicker && <MarcoRoutePicker accessibilityLabel="AirPlay 投屏" style={styles.circleBtn} />}
               {engine === 'avplayer' && (picture.available || picture.active) &&
                 <Pressable style={styles.topAction} onPress={() => void playerRef.current?.togglePictureInPicture().catch(() => setNotice('暂时无法使用画中画'))}>
@@ -1038,11 +1173,16 @@ function EpisodePlayer({ change, onChange, session }: {
                 <Text style={styles.capsuleText}>设置</Text>
               </Pressable>
             </View>}
+            <Pressable style={styles.circleBtn} accessibilityRole="button" accessibilityLabel={moreControls ? '收起播放工具' : '更多播放工具'}
+              accessibilityState={{ expanded: moreControls }} onPress={() => setMoreControls(value => !value)}>
+              <GlassSurface overMedia />
+              <Text style={styles.moreIcon}>···</Text>
+            </Pressable>
           </View>
           <View style={[styles.lockContainer, { left: Math.max(insets.left, 16) }, !hudVisible && !playbackError && styles.hidden]} pointerEvents="box-none">
             <Pressable style={styles.circleBtn} accessibilityRole="button" accessibilityLabel={locked ? '解锁' : '锁定播放控件'}
               onPress={() => { setLocked(value => !value); setHudVisible(locked); setNotice(locked ? '已解锁' : '已锁定，轻点屏幕可解锁'); }}>
-              <GlassSurface radius={22} />
+              <GlassSurface overMedia />
               <Text style={styles.lockIcon}>{locked ? '🔒' : '🔓'}</Text>
             </Pressable>
           </View>
@@ -1076,17 +1216,21 @@ function EpisodePlayer({ change, onChange, session }: {
                   <Pressable
                       onPress={() => void seekBy(-10)}
                       disabled={!hasSeekRange}
+                      accessibilityRole="button"
+                      accessibilityLabel="后退 10 秒"
                       style={styles.sideControlBtn}
                   >
-                    <GlassSurface radius={25} />
+                    <GlassSurface overMedia radius={25} />
                     <Text style={styles.sideControlText}>↶ 10</Text>
                   </Pressable>
 
                   <Pressable
                       onPress={() => void togglePlayback()}
+                      accessibilityRole="button"
+                      accessibilityLabel={isPlaying ? '暂停' : '播放'}
                       style={styles.playButton}
                   >
-                    <GlassSurface radius={36} />
+                    <GlassSurface overMedia radius={36} />
                     <Text style={styles.playButtonText}>
                       {isPlaying ? 'Ⅱ' : '▶'}
                     </Text>
@@ -1095,9 +1239,11 @@ function EpisodePlayer({ change, onChange, session }: {
                   <Pressable
                       onPress={() => void seekBy(10)}
                       disabled={!hasSeekRange}
+                      accessibilityRole="button"
+                      accessibilityLabel="前进 10 秒"
                       style={styles.sideControlBtn}
                   >
-                    <GlassSurface radius={25} />
+                    <GlassSurface overMedia radius={25} />
                     <Text style={styles.sideControlText}>10 ↷</Text>
                   </Pressable>
                 </View>
@@ -1124,9 +1270,8 @@ function EpisodePlayer({ change, onChange, session }: {
             <View style={styles.bottomRow} pointerEvents="box-none">
               {/* 左下角：时间 */}
               <View style={styles.timeCapsule} pointerEvents="box-none">
-                <GlassSurface radius={20} />
                 <Text style={styles.timeText}>
-                  {formatTime(currentTime)} / {formatTime(duration)}
+                  {formatTime(scrubPercent === null ? currentTime : duration * scrubPercent / 100)} / {formatTime(duration)}
                 </Text>
               </View>
 
@@ -1135,7 +1280,7 @@ function EpisodePlayer({ change, onChange, session }: {
                 <View style={styles.actionRow} pointerEvents="box-none">
                   {/* 功能胶囊 */}
                   <View style={styles.actionCapsule} pointerEvents="box-none">
-                    <GlassSurface radius={22} />
+                    <GlassSurface overMedia />
                     <Pressable style={styles.capsuleBtn} onPress={() => void switchEpisode(-1)}>
                       <Text style={styles.capsuleIcon}>|◀</Text>
                     </Pressable>
@@ -1175,6 +1320,13 @@ function EpisodePlayer({ change, onChange, session }: {
             </View>
             {hasSeekRange && !isLive ? (
                 <View style={styles.progressContainer}>
+                  {previewBucket !== null && frame?.bucket === previewBucket && frame.videoUrl === videoUrl && engine !== 'mpv' &&
+                    <View pointerEvents="none" style={[styles.previewBubble, {
+                      left: Math.max(0, Math.min(progressWidth - 152, progressWidth * (scrubPercent ?? 0) / 100 - 76)),
+                    }]}>
+                      <Image style={styles.previewFrame} source={{ uri: frame.uri }} resizeMode="contain" accessible={false} />
+                      <Text style={styles.previewTime}>{formatTime(duration * (scrubPercent ?? 0) / 100)}</Text>
+                    </View>}
                   <View
                     style={styles.progressTouchTarget}
                     accessibilityRole="adjustable"
@@ -1182,7 +1334,7 @@ function EpisodePlayer({ change, onChange, session }: {
                     accessibilityValue={{ min: 0, max: 100, now: Math.round(scrubPercent ?? progressPercent) }}
                     accessibilityActions={[{ name: 'increment', label: '快进十秒' }, { name: 'decrement', label: '后退十秒' }]}
                     onAccessibilityAction={event => void seekBy(event.nativeEvent.actionName === 'increment' ? 10 : -10)}
-                    onLayout={event => { progressWidth.current = event.nativeEvent.layout.width; }}
+                    onLayout={event => setProgressWidth(event.nativeEvent.layout.width)}
                     onStartShouldSetResponder={() => true}
                     onResponderGrant={event => setScrubPercent(progressPosition(event.nativeEvent.locationX))}
                     onResponderMove={event => setScrubPercent(progressPosition(event.nativeEvent.locationX))}
@@ -1191,6 +1343,8 @@ function EpisodePlayer({ change, onChange, session }: {
                   >
                     <View style={styles.progressTrack} pointerEvents="none">
                       <View style={[styles.progressFill, { width: `${scrubPercent ?? progressPercent}%` }]} />
+                      {skipMarkers(skip, duration).map(marker => <View key={marker.label}
+                        style={[styles.skipMarker, { left: `${marker.percent}%` }]} />)}
                       <View style={[styles.progressThumb, { left: `${scrubPercent ?? progressPercent}%` }]} />
                     </View>
                   </View>
@@ -1202,11 +1356,14 @@ function EpisodePlayer({ change, onChange, session }: {
           defaultSeason={parseWorkTitle(movieTitle).season ?? 1}
           select={(entry, keep) => switchEpisode(entry, false, keep)} />}
         {panel === 'options' && <OptionsPanel close={() => setPanel(undefined)}
-          media={media} options={options} update={update} engine={engine} mpv={mpvSupported}
+          media={media} options={options} update={update} engine={engine} mpv={mpvSupported} aether={aetherSupported}
+          updateEnhancement={toggleEnhancement}
           variants={variants} videoUrl={videoUrl} selectVariant={selectVariant}
           changeEngine={selectEngine} resize={resize} fit={setResize} speed={playbackRate}
           changeRate={rate => void changePlaybackRate(rate)} skip={skip} setSkip={updateSkip}
           current={currentTime} duration={duration} canSkip={sourceId > 0 && !!movieId && !isLive}
+          detectAudio={episodeId ? () => void detectClipBoundaries() : undefined}
+          detectingAudio={detectingAudio}
           sleep={sleep} setSleep={minutes => setSleep(minutes > 0 ? Date.now() + minutes * 60000 : 0)}
           openTracks={setPanel} />}
         {(panel === 'subtitle' || panel === 'danmaku') && <TrackPanel kind={panel} title={movieTitle} episode={episodeName}
@@ -1247,10 +1404,16 @@ function EpisodePlayer({ change, onChange, session }: {
 }
 
 const styles = StyleSheet.create({
+  previewBubble: { position: 'absolute', bottom: 32, width: 152, borderRadius: 12, overflow: 'hidden',
+    backgroundColor: '#14161DEB', zIndex: 1 },
+  previewFrame: { width: 152, height: 86, backgroundColor: '#111' },
+  previewTime: { color: '#fff', fontSize: 12, textAlign: 'center', paddingVertical: 4 },
+  skipMarker: { position: 'absolute', top: -2, bottom: -2, width: 2, backgroundColor: '#FFD17C', borderRadius: 1 },
   noticeArea: { position: 'absolute', left: 0, right: 0, alignItems: 'center', top: '24%', zIndex: 3 },
   notice: { color: '#fff', fontSize: 14, paddingHorizontal: 18, paddingVertical: 9, borderRadius: 18, overflow: 'hidden', backgroundColor: '#000B' },
-  topActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  topAction: { minHeight: 42, borderRadius: 21, justifyContent: 'center', paddingHorizontal: 10, backgroundColor: '#0007' },
+  topActions: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 5 },
+  topAction: { minHeight: 44, borderRadius: 22, justifyContent: 'center', paddingHorizontal: 10 },
+  moreIcon: { color: '#fff', fontSize: 25, fontWeight: '700' },
   media: { color: '#E1E6EF', fontSize: 12, marginTop: 2, textShadowColor: '#111', textShadowRadius: 2 },
   sourceModalBackdrop: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#0009' },
   sourceModal: { width: '70%', maxHeight: '80%', borderRadius: 18, backgroundColor: '#1C1C20', padding: 16 },
@@ -1272,10 +1435,12 @@ const styles = StyleSheet.create({
   // === 顶部样式 ===
   topBar: {
     minHeight: 48,
+    gap: 10,
     flexDirection: 'row',
     alignItems: 'center',
   },
   topBarLeft: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
@@ -1284,12 +1449,8 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: 'rgba(255,255,255,0.08)',
     justifyContent: 'center',
     alignItems: 'center',
-    borderWidth: 0.8,
-    borderColor: 'rgba(255,255,255,0.26)',
-    overflow: 'hidden',
     position: 'relative',
   },
   backIcon: {
@@ -1335,12 +1496,8 @@ const styles = StyleSheet.create({
     width: 50,
     height: 50,
     borderRadius: 25,
-    backgroundColor: 'rgba(255,255,255,0.08)',
     justifyContent: 'center',
     alignItems: 'center',
-    borderWidth: 0.8,
-    borderColor: 'rgba(255,255,255,0.26)',
-    overflow: 'hidden',
     position: 'relative',
   },
   sideControlText: {
@@ -1352,12 +1509,8 @@ const styles = StyleSheet.create({
     width: 72,
     height: 72,
     borderRadius: 36,
-    backgroundColor: 'rgba(255,255,255,0.12)',
     justifyContent: 'center',
     alignItems: 'center',
-    borderWidth: 0.8,
-    borderColor: 'rgba(255,255,255,0.26)',
-    overflow: 'hidden',
     position: 'relative',
   },
   playButtonText: {
@@ -1441,12 +1594,10 @@ const styles = StyleSheet.create({
     alignItems: 'flex-end',
   },
   timeCapsule: {
-    backgroundColor: 'rgba(0,0,0,0.24)',
+    backgroundColor: 'rgba(0,0,0,0.45)',
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderRadius: 20,
-    borderWidth: 0.8,
-    borderColor: 'rgba(255,255,255,0.26)',
     overflow: 'hidden',
     position: 'relative',
   },
@@ -1467,19 +1618,18 @@ const styles = StyleSheet.create({
   actionCapsule: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(0,0,0,0.24)',
     borderRadius: 22,
-    paddingHorizontal: 12,
-    height: 44,
-    gap: 16,
-    borderWidth: 0.8,
-    borderColor: 'rgba(255,255,255,0.26)',
-    overflow: 'hidden',
+    paddingHorizontal: 5,
+    minHeight: 44,
     position: 'relative',
   },
   capsuleBtn: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 44,
+    minWidth: 44,
+    paddingHorizontal: 8,
     gap: 4,
   },
   capsuleIcon: {

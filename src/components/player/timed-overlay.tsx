@@ -7,6 +7,10 @@ export type TextLayer = {
   subtitle?: TimedIndex<Cue>;
   danmaku?: TimedIndex<Comment>;
   subtitleName?: string;
+  secondarySubtitle?: TimedIndex<Cue>;
+  secondarySubtitleName?: string;
+  secondarySubtitleDelay?: number;
+  secondarySubtitleVisible?: boolean;
   danmakuName?: string;
   subtitleDelay: number;
   danmakuDelay: number;
@@ -78,6 +82,8 @@ export function TimedOverlay({ layer, current, speed, options, controlsVisible }
     [layer.danmaku, rows, width]);
   const time = current - layer.danmakuDelay;
   const lines = layer.subtitleVisible ? activeCues(layer.subtitle, current - layer.subtitleDelay) : [];
+  const secondaryLines = layer.secondarySubtitleVisible
+    ? activeCues(layer.secondarySubtitle, current - (layer.secondarySubtitleDelay ?? 0)) : [];
   return (
     <View style={StyleSheet.absoluteFill} pointerEvents="none">
       {options.danmakuEnabled && bullets && <View style={[StyleSheet.absoluteFill, { opacity: options.danmakuOpacity }]}>
@@ -88,6 +94,10 @@ export function TimedOverlay({ layer, current, speed, options, controlsVisible }
         <Text style={[styles.subtitle, { fontSize: options.subtitleSize }]} numberOfLines={5} allowFontScaling={false}>
           {lines.map(line => line.text).join('\n')}
         </Text>
+      </View>}
+      {!!secondaryLines.length && <View style={[styles.caption, { top: controlsVisible ? Math.min(height * 0.22, 76) : 20 }]}>
+        <Text style={[styles.subtitle, { fontSize: Math.max(14, options.subtitleSize - 2) }]} numberOfLines={4}
+          allowFontScaling={false}>{secondaryLines.map(line => line.text).join('\n')}</Text>
       </View>}
     </View>
   );

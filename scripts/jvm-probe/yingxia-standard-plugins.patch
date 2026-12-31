@@ -1,0 +1,64 @@
+diff --git a/Runtime/JavaHost/src/main/java/tvbox/runtime/InProcessHost.java b/Runtime/JavaHost/src/main/java/tvbox/runtime/InProcessHost.java
+index 640dce3..17824c3 100644
+--- a/Runtime/JavaHost/src/main/java/tvbox/runtime/InProcessHost.java
++++ b/Runtime/JavaHost/src/main/java/tvbox/runtime/InProcessHost.java
+@@ -68,8 +68,12 @@ public final class InProcessHost {
+ 
+     private static boolean shareable(JSONObject input) {
+         if (input.optString("runtime").isEmpty() || input.optString("runtimeCache").isEmpty()) return false;
+-        try (var zip = new java.util.zip.ZipFile(input.optString("jar"))) {
++        var archive = new java.io.File(input.optString("jar"));
++        try (var zip = new java.util.zip.ZipFile(archive)) {
+             return zip.getEntry("assets/ftyguard_v8.so") == null && zip.getEntry("assets/ftyguard-v8.so") == null;
++        } catch (java.util.zip.ZipException notZip) {
++            try { return NativeLibraries.isRawDex(archive); }
++            catch (java.io.IOException unreadable) { return false; }
+         } catch (java.io.IOException unreadable) { return false; }
+     }
+ 
+diff --git a/Runtime/JavaHost/src/main/java/tvbox/runtime/NativeLibraries.java b/Runtime/JavaHost/src/main/java/tvbox/runtime/NativeLibraries.java
+index 921c365..0a69a0e 100644
+--- a/Runtime/JavaHost/src/main/java/tvbox/runtime/NativeLibraries.java
++++ b/Runtime/JavaHost/src/main/java/tvbox/runtime/NativeLibraries.java
+@@ -18,9 +18,21 @@ public final class NativeLibraries {
+         }
+     }
+ 
++    static boolean isRawDex(File archive) throws IOException {
++        try (InputStream input = new FileInputStream(archive)) {
++            return Arrays.equals(input.readNBytes(4), new byte[]{'d', 'e', 'x', '\n'});
++        }
++    }
++
+     public static Map<String, Path> prepareGuards(File archive, Path directory) throws Exception {
++        ZipFile opened;
++        try { opened = new ZipFile(archive); }
++        catch (ZipException notZip) {
++            if (isRawDex(archive)) return Map.of();
++            throw notZip;
++        }
+         Map<String, Path> libraries = new TreeMap<>();
+-        try (ZipFile zip = new ZipFile(archive)) {
++        try (ZipFile zip = opened) {
+             for (ZipEntry entry : Collections.list(zip.entries())) {
+                 String name = entry.getName();
+                 if (!name.matches("assets/[^/]+[-_]v8\\.so")) continue;
+diff --git a/Runtime/JavaHost/src/main/java/tvbox/runtime/SharedPluginRuntime.java b/Runtime/JavaHost/src/main/java/tvbox/runtime/SharedPluginRuntime.java
+index 331ec95..4995b79 100644
+--- a/Runtime/JavaHost/src/main/java/tvbox/runtime/SharedPluginRuntime.java
++++ b/Runtime/JavaHost/src/main/java/tvbox/runtime/SharedPluginRuntime.java
+@@ -49,6 +49,14 @@ public final class SharedPluginRuntime {
+      * and finishing meanwhile.
+      */
+     public String request(JSONObject input) throws Exception {
++        Thread thread = Thread.currentThread();
++        ClassLoader previous = thread.getContextClassLoader();
++        thread.setContextClassLoader(runtime.loader());
++        try { return requestWithPluginLoader(input); }
++        finally { thread.setContextClassLoader(previous); }
++    }
++
++    private String requestWithPluginLoader(JSONObject input) throws Exception {
+         String id = input.getString("session");
+         Path cache = Path.of(input.getString("cache"));
+         Files.createDirectories(cache);

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { GlassButton } from '@/components/liquid-glass';
 
 export function PlayerPanel({ title, close, children }: React.PropsWithChildren<{ title: string; close: () => void }>) {
   return <Modal visible transparent animationType="fade" supportedOrientations={['landscape']} onRequestClose={close}>
@@ -10,9 +11,9 @@ export function PlayerPanel({ title, close, children }: React.PropsWithChildren<
         <View style={styles.body}>
           <View style={styles.heading}>
             <Text style={styles.title} numberOfLines={1}>{title}</Text>
-            <Pressable onPress={close} style={styles.close} accessibilityLabel="关闭面板">
+            <GlassButton overMedia onPress={close} accessibilityLabel="关闭面板">
               <Text style={styles.closeText}>完成</Text>
-            </Pressable>
+            </GlassButton>
           </View>
           {children}
         </View>
@@ -41,14 +42,13 @@ export const panel = StyleSheet.create({
 });
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, flexDirection: 'row', backgroundColor: '#0007' },
+  backdrop: { flex: 1, flexDirection: 'row', backgroundColor: '#0007', padding: 8 },
   dismiss: { flex: 1 },
-  sheet: { backgroundColor: '#14161BF8', width: '65%', maxWidth: 530, minWidth: 300 },
+  sheet: { backgroundColor: '#1B1B20', borderRadius: 28, width: '65%', maxWidth: 530, minWidth: 280, overflow: 'hidden' },
   body: { flex: 1, paddingHorizontal: 16 },
   heading: { flexDirection: 'row', alignItems: 'center', gap: 16, minHeight: 52 },
   title: { color: '#fff', fontSize: 18, fontWeight: '700', flex: 1 },
-  close: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 6 },
-  closeText: { color: '#8DC1FF', fontSize: 16, fontWeight: '500' },
+  closeText: { color: '#FFF', fontSize: 16, fontWeight: '600', paddingHorizontal: 13 },
   chip: { paddingHorizontal: 12, paddingVertical: 6, minHeight: 38, maxWidth: '100%', alignItems: 'center', justifyContent: 'center', borderRadius: 12, backgroundColor: '#30333A' },
   highlight: { backgroundColor: '#EAF2FF' },
   disabled: { opacity: .4 },

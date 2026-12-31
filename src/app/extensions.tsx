@@ -1,9 +1,9 @@
+import { ui } from '@/constants/interface';
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
 import {
   fetchAdapterPack, installAdapterPack, listAdapterPacks, matchAdapterRule,
   parseAdapterPack, updateAdapterPack, type AdapterPack,
@@ -44,7 +44,6 @@ function PackInfo({ pack, sources }: { pack: AdapterPack; sources: MovieSourceRe
 }
 
 export default function ExtensionsScreen() {
-  const router = useRouter();
   const [packs, setPacks] = useState<AdapterPack[]>([]);
   const [sources, setSources] = useState<MovieSourceRecord[]>([]);
   const [preview, setPreview] = useState<AdapterPack>();
@@ -144,12 +143,8 @@ export default function ExtensionsScreen() {
 
   const previous = preview && packs.find(pack => pack.id === preview.id);
   return (
-    <SafeAreaView style={styles.screen}>
-      <View style={styles.bar}>
-        <Action label="返回" onPress={() => router.back()} />
-        <Text style={styles.title}>适配器扩展包与网关</Text>
-        {busy ? <ActivityIndicator /> : null}
-      </View>
+    <SafeAreaView style={styles.screen} edges={['left', 'right', 'bottom']}>
+      {busy ? <ActivityIndicator style={styles.busy} /> : null}
       {error || status ? <Text accessibilityLiveRegion="polite" style={[styles.notice, error ? styles.danger : styles.match]}>{error || status}</Text> : null}
       <ScrollView ref={scroll} contentContainerStyle={styles.content} automaticallyAdjustKeyboardInsets keyboardShouldPersistTaps="handled">
         <Text style={styles.section}>导入扩展包</Text>
@@ -157,7 +152,7 @@ export default function ExtensionsScreen() {
           <Text style={styles.detail}>为不同订阅匹配 JS、Python、Drpy、网页规则或 JSON、XML、T4 接口。</Text>
           <TextInput value={packUrl} onChangeText={value => { setPackUrl(value); setPreview(undefined); }}
             autoCapitalize="none" keyboardType="url" autoCorrect={false} editable={!busy}
-            style={styles.input} placeholder="https://example.com/adapters.json" placeholderTextColor="#7C8DA9" accessibilityLabel="扩展包地址" />
+            style={styles.input} placeholder="https://example.com/adapters.json" placeholderTextColor={ui.secondary} accessibilityLabel="扩展包地址" />
           <View style={styles.actions}>
             <Action label="预览地址" disabled={busy || !packUrl.trim()} onPress={() => inspect(false)} solid />
             <Action label="选择 JSON 文件" disabled={busy} onPress={() => inspect(true)} />
@@ -199,11 +194,11 @@ export default function ExtensionsScreen() {
           <Text style={styles.detail}>仅连接你信任的 marco-spider-gateway-v1 服务。启用后，本机无法处理的 CSP 请求会把片源配置、搜索词或选集信息发给该服务。测试连接只检查服务状态。</Text>
           <TextInput value={address} onChangeText={value => { setAddress(value); setToken(''); }}
             style={styles.input} autoCorrect={false} autoCapitalize="none" keyboardType="url"
-            placeholder="https://gateway.example.com" placeholderTextColor="#7C8DA9" editable={!busy} accessibilityLabel="网关地址" />
+            placeholder="https://gateway.example.com" placeholderTextColor={ui.secondary} editable={!busy} accessibilityLabel="网关地址" />
           <TextInput value={token} onChangeText={setToken} secureTextEntry autoComplete="off"
             style={styles.input} autoCorrect={false} autoCapitalize="none" editable={!busy}
             placeholder={settings.hasToken && address === settings.baseUrl ? '已保存令牌，留空沿用' : '访问令牌（可选）'}
-            placeholderTextColor="#7C8DA9" accessibilityLabel="网关访问令牌" />
+            placeholderTextColor={ui.secondary} accessibilityLabel="网关访问令牌" />
           {/^http:\/\//i.test(address.trim()) && <Text style={styles.warning}>HTTP 会明文传输令牌和请求内容。仅限可信局域网，建议使用 HTTPS。</Text>}
           <View style={styles.actions}>
             <Action label="测试连接" disabled={busy || !address.trim()} onPress={() => probe(false)} />
@@ -220,23 +215,22 @@ export default function ExtensionsScreen() {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#090B10' },
-  bar: { paddingHorizontal: 16, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 14 },
-  title: { color: '#F6F8FF', fontSize: 18, fontWeight: '700', flex: 1 },
+  screen: { flex: 1, backgroundColor: ui.page },
+  busy: { alignSelf: 'center', marginTop: 8 },
   content: { paddingHorizontal: 16, paddingBottom: 48, gap: 12, width: '100%', maxWidth: 760, alignSelf: 'center' },
   notice: { paddingHorizontal: 20, paddingVertical: 8, fontSize: 14, lineHeight: 21 },
-  section: { fontSize: 18, color: '#F6F8FF', fontWeight: '700', marginTop: 12 },
-  card: { backgroundColor: '#141A25', borderRadius: 18, padding: 16, gap: 13 },
+  section: { fontSize: 18, color: ui.text, fontWeight: '700', marginTop: 12 },
+  card: { backgroundColor: ui.surface, borderRadius: 18, padding: 16, gap: 13 },
   group: { gap: 6 },
-  preview: { borderTopColor: '#303A4B', borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 14, gap: 12 },
-  input: { borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, color: '#F7F9FC', backgroundColor: '#0A101A', fontSize: 15, minHeight: 46 },
+  preview: { borderTopColor: ui.separator, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 14, gap: 12 },
+  input: { borderRadius: 12, paddingHorizontal: 14, paddingVertical: 11, color: ui.text, backgroundColor: ui.fill, fontSize: 15, minHeight: 46 },
   actions: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
-  button: { backgroundColor: '#222D41', paddingHorizontal: 14, minHeight: 44, borderRadius: 12, justifyContent: 'center' },
-  action: { color: '#A4CBFF', fontWeight: '600', fontSize: 14 },
-  solid: { backgroundColor: '#2562B7' }, white: { color: '#FFF' },
-  name: { fontSize: 17, fontWeight: '600', color: '#F6F8FF' },
-  detail: { fontSize: 14, color: '#B0BDD2', lineHeight: 21 },
-  match: { fontSize: 14, lineHeight: 21, color: '#7BDFBA' },
-  warning: { fontSize: 14, lineHeight: 21, color: '#E8C28D' },
-  danger: { color: '#FF9C9C' }, muted: { opacity: 0.47 },
+  button: { backgroundColor: ui.fill, paddingHorizontal: 14, minHeight: 44, borderRadius: 12, justifyContent: 'center' },
+  action: { color: ui.accent, fontWeight: '600', fontSize: 14 },
+  solid: { backgroundColor: ui.accentFill }, white: { color: '#FFF' },
+  name: { fontSize: 17, fontWeight: '600', color: ui.text },
+  detail: { fontSize: 14, color: ui.secondary, lineHeight: 21 },
+  match: { fontSize: 14, lineHeight: 21, color: ui.success },
+  warning: { fontSize: 14, lineHeight: 21, color: ui.warning },
+  danger: { color: ui.danger }, muted: { opacity: 0.47 },
 });

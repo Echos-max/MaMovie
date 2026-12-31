@@ -8,11 +8,14 @@ import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.jar.Attributes;
 import java.util.jar.JarFile;
 import java.util.regex.Pattern;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Read archive directory entries and DEX type tables without loading any plugin class. */
@@ -36,6 +39,7 @@ public final class CspPluginInspector {
     static String inspect(Path path) throws IOException {
         if (!Files.isRegularFile(path) || Files.size(path) > MAX_BYTES) throw new IOException("插件不存在或超过 16 MB");
         var classes = new TreeSet<String>();
+        int androidNativeEntries = 0;
         String format;
         byte[] magic;
         try (var stream = Files.newInputStream(path)) { magic = stream.readNBytes(4); }
@@ -60,6 +64,7 @@ public final class CspPluginInspector {
                     }
                     if (item.getSize() < 0 || item.getSize() > MAX_BYTES - size) throw new IOException("解压内容超过 16 MB");
                     size += item.getSize();
+                    if (name.toLowerCase(Locale.ROOT).endsWith(".so")) androidNativeEntries++;
                     if (name.matches("(?i)META-INF/[^/]+\\.(?:SF|RSA|DSA|EC)")) signed = true;
                     if (name.endsWith(".dex")) {
                         if (!name.matches("classes(?:[2-9]|[1-9][0-9]+)?\\.dex")) throw new IOException("不支持该 DEX 文件布局");
@@ -89,7 +94,8 @@ public final class CspPluginInspector {
             }
         }
         if (classes.isEmpty()) throw new IOException("没有找到 com.github.catvod.spider 下的兼容类");
-        return new JSONObject().put("format", format).put("classes", classes).toString();
+        return new JSONObject(Map.of("format", format, "classes", new JSONArray(classes),
+                "androidNativeEntries", androidNativeEntries)).toString();
     }
 
     /** Request adapter for Yingxia's single-entry Apple JVM host. */
@@ -99,8 +105,10 @@ public final class CspPluginInspector {
             return new JSONObject().put("result", inspect(archive)).toString();
         } catch (Exception | LinkageError error) {
             String message = error.getMessage();
-            return new JSONObject().put("error", "Plugin inspection failed")
-                .put("detail", error.getClass().getSimpleName() + (message == null ? "" : ": " + message)).toString();
+            return new JSONObject(Map.of(
+                "error", "Plugin inspection failed",
+                "detail", error.getClass().getSimpleName() + (message == null ? "" : ": " + message)
+            )).toString();
         }
     }
 }

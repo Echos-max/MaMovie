@@ -15,6 +15,8 @@ export type SourceSupportStatus =
 
 export type SourceAdapterId =
   | 'tvbox-http'
+  | 'media-playlist'
+  | 'telegram'
   | 'csp'
   | 'javascript'
   | 'catpaw'
@@ -116,9 +118,11 @@ export interface MovieDetail {
   rating?: number;
   episodes: MovieEpisode[];
   webPlaylist?: MovieEpisode;
+  officialWatchUrl?: string;
 }
 
 export interface MovieEpisode {
+  mediaEntryId?: string;
   id: string;
   name: string;
   url: string;

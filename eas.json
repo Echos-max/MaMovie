@@ -27,6 +27,12 @@
         "MARCO_JVM_TARGET": "simulator"
       }
     },
+    "development-aether": {
+      "extends": "development-jvm",
+      "env": {
+        "MARCO_AETHER": "1"
+      }
+    },
     "development-simulator": {
       "extends": "development",
       "ios": {

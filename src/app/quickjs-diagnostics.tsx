@@ -1,3 +1,4 @@
+import { ui } from '@/constants/interface';
 import { useState } from 'react';
 import {
     ActivityIndicator,
@@ -344,7 +345,6 @@ export default function QuickJSDiagnosticsScreen() {
 
     return (
         <View style={styles.container}>
-            <Text style={styles.title}>QuickJS Runtime Diagnostics</Text>
             <Text style={styles.description}>
                 独立原生运行时真机验证。测试不会修改影视源、数据库或现有页面。
             </Text>
@@ -359,7 +359,7 @@ export default function QuickJSDiagnosticsScreen() {
                 ]}
             >
                 {running ? (
-                    <ActivityIndicator color="#FFFFFF" />
+                    <ActivityIndicator color={ui.text} />
                 ) : (
                     <Text style={styles.primaryButtonText}>运行全部 {QUICKJS_DIAGNOSTIC_TEST_COUNT} 项测试</Text>
                 )}
@@ -432,18 +432,12 @@ export default function QuickJSDiagnosticsScreen() {
 const styles = StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: '#090B10',
-        paddingTop: 64,
+        backgroundColor: ui.page,
+        paddingTop: 12,
         paddingHorizontal: 20,
     },
-    title: {
-        color: '#FFFFFF',
-        fontSize: 21,
-        fontWeight: '700',
-        marginBottom: 10,
-    },
     description: {
-        color: '#A8ADB8',
+        color: ui.secondary,
         fontSize: 13,
         lineHeight: 20,
         marginBottom: 22,
@@ -451,7 +445,7 @@ const styles = StyleSheet.create({
     primaryButton: {
         minHeight: 48,
         borderRadius: 10,
-        backgroundColor: '#2878D0',
+        backgroundColor: ui.accentFill,
         alignItems: 'center',
         justifyContent: 'center',
         paddingHorizontal: 16,
@@ -471,7 +465,7 @@ const styles = StyleSheet.create({
         marginTop: 8,
     },
     secondaryButtonText: {
-        color: '#A8ADB8',
+        color: ui.secondary,
         fontSize: 13,
     },
     summary: {
@@ -480,20 +474,20 @@ const styles = StyleSheet.create({
         gap: 18,
         paddingVertical: 16,
         borderBottomWidth: StyleSheet.hairlineWidth,
-        borderBottomColor: '#303642',
+        borderBottomColor: ui.separator,
     },
     summaryText: {
-        color: '#FFFFFF',
+        color: ui.text,
         fontSize: 13,
         fontWeight: '600',
     },
     passedText: {
-        color: '#70D69B',
+        color: ui.success,
         fontSize: 13,
         fontWeight: '600',
     },
     failedText: {
-        color: '#FF7777',
+        color: ui.danger,
         fontSize: 13,
         fontWeight: '600',
     },
@@ -505,13 +499,13 @@ const styles = StyleSheet.create({
         paddingBottom: 40,
     },
     emptyText: {
-        color: '#8E96A5',
+        color: ui.secondary,
         fontSize: 13,
         textAlign: 'center',
         paddingTop: 36,
     },
     resultCard: {
-        backgroundColor: '#171B24',
+        backgroundColor: ui.surface,
         borderRadius: 10,
         padding: 14,
         marginBottom: 10,
@@ -524,18 +518,18 @@ const styles = StyleSheet.create({
     },
     resultName: {
         flex: 1,
-        color: '#FFFFFF',
+        color: ui.text,
         fontSize: 13,
         fontWeight: '600',
     },
     resultMessage: {
-        color: '#A8ADB8',
+        color: ui.secondary,
         fontSize: 12,
         lineHeight: 18,
         marginTop: 8,
     },
     completionText: {
-        color: '#70D69B',
+        color: ui.success,
         fontSize: 13,
         lineHeight: 20,
         marginTop: 12,

@@ -46,11 +46,25 @@ const { sourceParseServices, sourcePlaybackSettings } = require('../src/services
 const { effectiveScriptSource, readScriptOverride, validateScriptExtension } = require('../src/services/script-extension-config.ts');
 const {adjacentEpisode,findEpisode} = require('../src/services/episode-navigation.ts');
 const {makeSubscriptionShareLink, readSubscriptionShareLink, subscriptionImportRoute} = require('../src/services/subscription-url.ts');
+const { readSourceVerifications, saveSourceVerification } = require('../src/services/source-verification.ts');
 async function main() {
   const input = {name:'我的订阅', url:'https://example.test/test#one'};
   const sub = await subs.addSubscription(input);
   await assert.rejects(subs.addSubscription({...input,url:'https://example.test/test#two'}),/已经/);
   const [site] = await subs.listMovieSources();
+  const checksEntry = {
+    source: site, runtime: { adapterId: 'tvbox-http' },
+    capabilities: Object.fromEntries(['catalog', 'detail', 'search', 'playback'].map(key => [key, { status: 'supported' }])),
+  };
+  const checksAt = '2026-12-31T01:00:00.000Z';
+  await saveSourceVerification(checksEntry, {
+    status: 'media', stage: '地址', summary: '已解析地址，待试播', details: ['分类 2 个'],
+    sample: { detailUrl: 'https://example.test/detail?token=fixture' },
+  }, checksAt);
+  const checks = await readSourceVerifications([checksEntry]);
+  assert.equal(checks[site.id].checkedAt, checksAt);
+  assert.equal(checks[site.id].sample, undefined);
+  assert.deepEqual(await readSourceVerifications([{ ...checksEntry, source: { ...site, script_override_revision: 999 } }]), {});
   assert.equal(site.api,'https://example.test/a/vod');
   assert.deepEqual(sourceParseServices(site), [{name:'JSON',type:1,url:'https://example.test/parse?url=',flags:['line-a'],headers:{}}]);
   assert.deepEqual(sourcePlaybackSettings(site).adHosts, ['bad-cdn.example.test']);
@@ -65,6 +79,7 @@ async function main() {
   assert.equal(await refresh.readSubscriptionRefreshMode(), 'weekly');
   assert.equal((await db.getContinueWatching())[0].current_time,22);
   await subs.setMovieSourceName(site.id, '自定义');
+  await subs.setMovieSourceOrganization(site.id, '周末片库', true, false);
   config.ads = ['new-cdn.example.test'];
   config.rules[0].regex = ['/refreshed/stream'];
   await Promise.all([subs.refreshSubscription(sub.id),subs.refreshSubscription(sub.id)]);
@@ -72,6 +87,9 @@ async function main() {
   assert.equal((await subs.listSubscriptions())[0].name,'我的订阅');
   const [refreshedSource] = await subs.listMovieSources();
   assert.equal(refreshedSource.name,'自定义');
+  assert.equal(refreshedSource.custom_group,'周末片库');
+  assert.equal(refreshedSource.pinned,1);
+  assert.equal(refreshedSource.search_enabled,0);
   assert.deepEqual(sourcePlaybackSettings(refreshedSource).adHosts, ['new-cdn.example.test']);
   assert.deepEqual(sourcePlaybackSettings(refreshedSource).rules[0].include, ['/refreshed/stream']);
   const progress = {sourceId:site.id,movieId:'A',movieTitle:'测试',episodeId:'1',episodeName:'上',

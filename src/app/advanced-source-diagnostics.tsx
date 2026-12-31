@@ -1,3 +1,4 @@
+import { ui } from '@/constants/interface';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
     ActivityIndicator,
@@ -10,9 +11,10 @@ import {
     TouchableOpacity,
     View,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { canCheckSource, checkSource, type SourceCheckResult } from '../services/source-check';
+import { readSourceVerifications, saveSourceVerification, type SourceVerification } from '../services/source-verification';
 import type { MovieItem } from '../types/source-adapter';
 import type { MovieSourceRuntimeEntry } from '../services/source-library';
 import { listMovieSourceRuntimeInfo } from '../services/source-library';
@@ -39,17 +41,19 @@ function statusLabel(status: string): string {
     }
 }
 
-function statusColor(status: string): string {
+function statusColor(status: string) {
     switch (status) {
-        case 'supported': return '#69D69A';
-        case 'pending': return '#E8B45E';
-        default: return '#F08080';
+        case 'supported': return ui.success;
+        case 'pending': return ui.warning;
+        default: return ui.danger;
     }
 }
 
 function adapterLabel(adapterId: string): string {
     switch (adapterId) {
         case 'tvbox-http': return 'TVBox HTTP API';
+        case 'media-playlist': return 'M3U / TXT / 视频 RSS';
+        case 'telegram': return 'Telegram 公开频道';
         case 'javascript': return 'JavaScript Spider / QuickJS';
         case 'catpaw': return 'CatPawOpen / Node';
         case 'drpy': return 'Drpy 规则子集 / QuickJS（基础兼容）';
@@ -63,6 +67,14 @@ function adapterLabel(adapterId: string): string {
 }
 
 export default function SourceDiagnosticsScreen() {
+    const params = useLocalSearchParams<{ subscriptionId?: string }>();
+    const requestedSubscription = Number(params.subscriptionId);
+    const subscriptionId = Number.isSafeInteger(requestedSubscription) && requestedSubscription > 0
+        ? requestedSubscription : undefined;
+    return <SourceDiagnostics key={subscriptionId ?? 'all'} subscriptionId={subscriptionId} />;
+}
+
+function SourceDiagnostics({ subscriptionId }: { subscriptionId?: number }) {
     const [entries, setEntries] = useState<MovieSourceRuntimeEntry[]>([]);
     const [subscriptionNames, setSubscriptionNames] = useState<Map<number, string>>(new Map());
     const [loading, setLoading] = useState(true);
@@ -73,7 +85,7 @@ export default function SourceDiagnosticsScreen() {
     const router = useRouter();
     const [term, setTerm] = useState('');
     const [mode, setMode] = useState<'all' | 'supported' | 'pending' | 'media' | 'web' | 'incomplete'>('all');
-    const [checks, setChecks] = useState<Record<number, SourceCheckResult>>({});
+    const [checks, setChecks] = useState<Record<number, SourceVerification>>({});
     const [running, setRunning] = useState<{ index: number; total: number; name: string } | null>(null);
     const generation = useRef(0);
 
@@ -93,7 +105,11 @@ export default function SourceDiagnosticsScreen() {
                 const report = (result: SourceCheckResult) => {
                     if (active()) setChecks(previous => ({ ...previous, [entry.source.id]: result }));
                 };
-                report(await checkSource(entry, { active, report }));
+                const result = await checkSource(entry, { active, report });
+                if (!active()) break;
+                const checkedAt = new Date().toISOString();
+                setChecks(previous => ({ ...previous, [entry.source.id]: { ...result, checkedAt } }));
+                void saveSourceVerification(entry, result, checkedAt).catch(() => {});
             }
         } finally {
             if (active()) setRunning(null);
@@ -157,18 +173,20 @@ export default function SourceDiagnosticsScreen() {
         const load = async () => {
             try {
                 const [runtimeEntries, subscriptions] = await Promise.all([
-                    listMovieSourceRuntimeInfo(undefined, {
+                    listMovieSourceRuntimeInfo(subscriptionId, {
                         includeDisabledSubscriptions: true,
                         includeDisabledSources: true,
                     }),
                     listSubscriptions(),
                 ]);
+                const recent = await readSourceVerifications(runtimeEntries).catch(() => ({}));
 
                 if (cancelled) return;
                 setEntries(runtimeEntries);
                 const names = new Map<number, string>();
                 for (const item of subscriptions) names.set(item.id, item.name);
                 setSubscriptionNames(names);
+                setChecks(recent);
             } catch (err) {
                 if (!cancelled) {
                     setError(err instanceof Error ? err.message : String(err));
@@ -180,7 +198,7 @@ export default function SourceDiagnosticsScreen() {
 
         void load();
         return () => { cancelled = true; generation.current += 1; };
-    }, []);
+    }, [subscriptionId]);
 
     const supportedCount = entries.filter((entry) =>
         entry.capabilities.catalog.status === 'supported',
@@ -213,17 +231,10 @@ export default function SourceDiagnosticsScreen() {
     };
 
     return (
-        <SafeAreaView style={styles.container}>
-            <View style={styles.topBar}>
-                <TouchableOpacity accessibilityRole="button" style={styles.navButton} onPress={() => { cancelChecks(); router.back(); }}>
-                    <Text style={styles.link}>返回</Text>
-                </TouchableOpacity>
-                <Text style={styles.title}>影视源与扩展</Text>
-                <View style={styles.navButton} />
-            </View>
+        <SafeAreaView style={styles.container} edges={['left', 'right', 'bottom']}>
             {loading ? (
                 <View style={styles.center}>
-                    <ActivityIndicator size="large" color="#fff" />
+                    <ActivityIndicator size="large" color={ui.text} />
                     <Text style={styles.text}>正在读取本地影视源...</Text>
                 </View>
             ) : error ? (
@@ -234,7 +245,7 @@ export default function SourceDiagnosticsScreen() {
                 <>
                     <TextInput accessibilityLabel="筛选片源" style={styles.search} value={term}
                         onChangeText={setTerm} placeholder="搜索片源、站点标识或订阅名称" autoCapitalize="none"
-                        autoCorrect={false} placeholderTextColor="#8a94a8" clearButtonMode="while-editing" />
+                        autoCorrect={false} placeholderTextColor={ui.secondary} clearButtonMode="while-editing" />
                     <View style={styles.filters}>
                         {([['all', '全部 ' + entries.length], ['supported', '已适配 ' + supportedCount], ['pending', '待接入 ' + (pendingCount + unsupportedCount)],
                             ['media', '媒体 ' + mediaCount], ['web', '网页 ' + webCount], ['incomplete', '未完成']] as const)
@@ -259,7 +270,10 @@ export default function SourceDiagnosticsScreen() {
                         keyboardDismissMode="on-drag" keyboardShouldPersistTaps="handled"
                         contentContainerStyle={styles.content} style={styles.list}
                         ListEmptyComponent={<Text style={styles.text}>当前筛选下没有片源，请调整筛选或先检测片源。</Text>}
-                        ListHeaderComponent={<Text style={styles.description}>已适配表示有可用的接口实现。检测只检查一个样本，实际播放请打开详情试播。</Text>}
+                        ListHeaderComponent={<Text style={styles.description}>
+                            {subscriptionId ? `${subscriptionNames.get(subscriptionId) ?? '此订阅'} · ` : ''}
+                            每个片源检查一条样本。媒体地址已解析的样本仍需试播。
+                        </Text>}
                         renderItem={({ item: entry }) => {
                         const source = entry.source;
                         const outcome = checks[source.id];
@@ -341,6 +355,7 @@ export default function SourceDiagnosticsScreen() {
                                 {outcome && <View style={styles.checkResult}>
                                     <Text style={[styles.checkTitle, outcome.status === 'incomplete' && styles.warning,
                                         outcome.status === 'media' && styles.positive]}>{outcome.summary}</Text>
+                                    {outcome.checkedAt && <Text style={styles.meta}>{new Date(outcome.checkedAt).toLocaleString()}</Text>}
                                     {outcome.details.length > 0 && <Text style={styles.meta}>{outcome.details.join(' · ')}</Text>}
                                 </View>}
                                 {canCheckSource(entry) && <View style={styles.footer}>
@@ -368,50 +383,47 @@ export default function SourceDiagnosticsScreen() {
 }
 
 const styles = StyleSheet.create({
-    container: { flex: 1, backgroundColor: '#090B10', paddingHorizontal: 16 },
-    topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
-    navButton: { width: 50, paddingVertical: 12 },
+    container: { flex: 1, backgroundColor: ui.page, paddingHorizontal: 16 },
     content: { paddingBottom: 36 },
     list: { flex: 1 },
-    title: { color: '#fff', fontSize: 18, fontWeight: '700' },
-    link: { color: '#81b8ff', fontWeight: '600', fontSize: 14 },
-    search: { backgroundColor: '#171b24', color: '#fff', borderRadius: 11, paddingHorizontal: 14, paddingVertical: 10, minHeight: 44, fontSize: 15 },
+    link: { color: ui.accent, fontWeight: '600', fontSize: 14 },
+    search: { backgroundColor: ui.surface, color: ui.text, borderRadius: 11, paddingHorizontal: 14, paddingVertical: 10, minHeight: 44, fontSize: 15 },
     filters: { flexDirection: 'row', gap: 7, marginTop: 10, flexWrap: 'wrap' },
-    chip: { backgroundColor: '#1a202c', paddingHorizontal: 10, borderRadius: 15, paddingVertical: 8 },
-    selectedChip: { backgroundColor: '#254d79' },
-    chipText: { color: '#c8d3e3', fontSize: 12 },
-    selectedText: { color: '#fff', fontWeight: '700' },
+    chip: { backgroundColor: ui.fill, paddingHorizontal: 10, borderRadius: 15, paddingVertical: 8 },
+    selectedChip: { backgroundColor: ui.selected },
+    chipText: { color: ui.secondary, fontSize: 12 },
+    selectedText: { color: ui.text, fontWeight: '700' },
     batch: { flexDirection: 'row', gap: 10, alignItems: 'center', justifyContent: 'space-between' },
     batchAction: { paddingVertical: 13 },
-    runInfo: { flex: 1, color: '#c8d3e3', fontSize: 13 },
-    description: { color: '#aaa', fontSize: 12, lineHeight: 17, marginBottom: 12 },
+    runInfo: { flex: 1, color: ui.secondary, fontSize: 13 },
+    description: { color: ui.secondary, fontSize: 12, lineHeight: 17, marginBottom: 12 },
     toolRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingVertical: 12, minHeight: 44 },
-    toolLabel: { flex: 1, color: '#dce2ea', fontSize: 13 },
-    toolAction: { color: '#81b8ff', fontSize: 13, fontWeight: '600' },
+    toolLabel: { flex: 1, color: ui.text, fontSize: 13 },
+    toolAction: { color: ui.accent, fontSize: 13, fontWeight: '600' },
     footer: { flexDirection: 'row', gap: 10, marginTop: 12 },
-    runButton: { flex: 1, alignItems: 'center', backgroundColor: '#222936', borderRadius: 10, paddingVertical: 13 },
+    runButton: { flex: 1, alignItems: 'center', backgroundColor: ui.fill, borderRadius: 10, paddingVertical: 13 },
     checkResult: { marginTop: 12 },
-    checkTitle: { color: '#a7cfff', fontWeight: '600', fontSize: 14 },
-    warning: { color: '#e0ad6b' },
-    positive: { color: '#69d69a' },
-    muted: { color: '#8694a9' },
+    checkTitle: { color: ui.accent, fontWeight: '600', fontSize: 14 },
+    warning: { color: ui.warning },
+    positive: { color: ui.success },
+    muted: { color: ui.secondary },
     center: { alignItems: 'center', justifyContent: 'center', paddingTop: 60 },
-    text: { color: '#ddd', fontSize: 13, marginTop: 7 },
-    error: { color: '#ff7777', fontSize: 14 },
-    card: { backgroundColor: '#171b24', borderRadius: 12, padding: 16, marginBottom: 14 },
+    text: { color: ui.text, fontSize: 13, marginTop: 7 },
+    error: { color: ui.danger, fontSize: 14 },
+    card: { backgroundColor: ui.surface, borderRadius: 12, padding: 16, marginBottom: 14 },
     cardHeader: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 8 },
     cardTitleWrap: { flex: 1, paddingRight: 12 },
-    name: { color: '#fff', fontSize: 17, fontWeight: '700' },
-    meta: { color: '#b8bfca', fontSize: 12, marginTop: 6, lineHeight: 17 },
-    api: { color: '#8f9aaa', fontSize: 11, marginTop: 8, lineHeight: 16 },
+    name: { color: ui.text, fontSize: 17, fontWeight: '700' },
+    meta: { color: ui.secondary, fontSize: 12, marginTop: 6, lineHeight: 17 },
+    api: { color: ui.secondary, fontSize: 11, marginTop: 8, lineHeight: 16 },
     registrationBadge: { paddingHorizontal: 9, paddingVertical: 5, borderRadius: 12 },
-    registered: { backgroundColor: '#173b2a' },
-    notRegistered: { backgroundColor: '#49351b' },
-    registrationText: { color: '#fff', fontSize: 11, fontWeight: '600' },
+    registered: { backgroundColor: ui.fill },
+    notRegistered: { backgroundColor: ui.fill },
+    registrationText: { color: ui.text, fontSize: 11, fontWeight: '600' },
     capabilityGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 14 },
-    capabilityRow: { width: '48%', backgroundColor: '#222936', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, flexDirection: 'row', justifyContent: 'space-between' },
-    capabilityName: { color: '#dce2ea', fontSize: 12 },
+    capabilityRow: { width: '48%', backgroundColor: ui.fill, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, flexDirection: 'row', justifyContent: 'space-between' },
+    capabilityName: { color: ui.text, fontSize: 12 },
     capabilityStatus: { fontSize: 12, fontWeight: '700' },
-    reasonList: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#333b48', marginTop: 12, paddingTop: 10 },
-    reason: { color: '#e0ad6b', fontSize: 11, lineHeight: 16, marginTop: 3 },
+    reasonList: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: ui.separator, marginTop: 12, paddingTop: 10 },
+    reason: { color: ui.warning, fontSize: 11, lineHeight: 16, marginTop: 3 },
 });

@@ -24,7 +24,8 @@ public final class MarcoJVMModule: Module {
         }
 
         AsyncFunction("runStartupProbe") { () -> Int32 in
-            Self.requestRuntime(["command": "trim"]) == nil ? 0 : 42
+            let response = Self.requestRuntimeObject(["command": "trim"])
+            return response?["result"] is String ? 42 : 0
         }
 
         Function("supportsBundledPlugin") { (className: String, archiveUrl: String, expectedMd5: String) -> Bool in
@@ -93,17 +94,20 @@ public final class MarcoJVMModule: Module {
             let text = try Self.invoke(archive: Self.javaHome.appendingPathComponent(archive),
                                        className: "com.github.catvod.spider.CatalogFixture", extensionValue: extensionValue,
                                        operation: operation, first: first, second: second, flag: flag, filters: filters, values: values)
-            let fixtureResult = Self.logsDirectory.appendingPathComponent("fixture-\(format).txt")
-            try text.write(to: fixtureResult, atomically: true, encoding: .utf8)
+            try Self.writeProbeLog(text, named: "fixture-\(format).txt")
             return text
         }
 
         #if targetEnvironment(simulator)
         AsyncFunction("recordSourceProbeResult") { (passed: Bool) throws in
-            let file = Self.logsDirectory.appendingPathComponent("csp-source-probe.txt")
-            try (passed ? "passed\n" : "failed\n").write(to: file, atomically: true, encoding: .utf8)
+            try Self.writeProbeLog(passed ? "passed\n" : "failed\n", named: "csp-source-probe.txt")
         }
         #endif
+    }
+
+    private static func writeProbeLog(_ text: String, named name: String) throws {
+        try FileManager.default.createDirectory(at: logsDirectory, withIntermediateDirectories: true)
+        try text.write(to: logsDirectory.appendingPathComponent(name), atomically: true, encoding: .utf8)
     }
 
     private static func release(_ scopes: [String]) {
@@ -224,8 +228,12 @@ public final class MarcoJVMModule: Module {
     private static func requestRuntimeObject(_ object: [String: Any]) -> [String: Any]? {
         guard JSONSerialization.isValidJSONObject(object),
               let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return nil }
+        return requestRuntimeObject(data)
+    }
+
+    private static func requestRuntimeObject(_ data: Data) -> [String: Any]? {
         let request = String(decoding: data, as: UTF8.self)
-        let raw: UnsafeMutablePointer<CChar>? = javaHome.path.withCString { path in
+        let raw: UnsafeMutablePointer<CChar>? = Bundle.main.bundleURL.path.withCString { path in
             request.withCString { input in marcoRuntimeRequest(path, input) }
         }
         guard let raw else { return nil }

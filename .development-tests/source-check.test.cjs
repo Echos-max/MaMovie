@@ -43,7 +43,7 @@ async function main() {
   assert.equal((await checkSource({...entry,source:{enabled:0}},controls)).status,'skipped');
   assert.equal(steps.length,0);
   const verified=await checkSource(entry,controls);
-  assert.deepEqual(calls,['series','series',a2,'测试长剧']);
+  assert.deepEqual(calls,['series','series','测试长剧',a2]);
   assert.equal(verified.status,'media');
   assert.equal(verified.sample,item);
   assert.equal(JSON.stringify(verified).includes('private'),false);
@@ -71,7 +71,9 @@ async function main() {
   assert.equal(web.status,'web');
   assert(!JSON.stringify(web).includes('SECRET'));
   runtime.getSourcePlayback=async()=>({url:'file:///test.mp4'});
-  assert.equal((await checkSource(entry,controls)).status,'incomplete');
+  const malformed=await checkSource(entry,controls);
+  assert.equal(malformed.status,'incomplete');
+  assert(malformed.details.includes('搜索本次未返回'));
   runtime.getSourcePlayback=async()=>new Promise(()=>{});
   const timeout=await checkSource(entry,{...controls,timeoutMs:10});
   assert.equal(timeout.status,'incomplete');
@@ -85,6 +87,8 @@ async function main() {
   assert.equal(failed.stage,'列表');
   assert(!JSON.stringify(failed).includes('SECRET'));
   assert.equal(describeCheckError(new Error('HTTP 503 https://example.test/?secret=private')),'接口返回 HTTP 503');
+  assert.equal(describeCheckError(new Error('java.lang.UnsatisfiedLinkError: arbitrary secret')),'需要 Android 原生库');
+  assert.equal(describeCheckError(new Error("Expected URL scheme 'http' or 'https' for null/a-token")),'插件缺少服务地址配置');
   console.log('片源检测通过，覆盖分集、网页区分、停用、取消、超时和错误脱敏。');
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

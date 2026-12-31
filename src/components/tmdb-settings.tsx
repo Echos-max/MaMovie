@@ -1,4 +1,6 @@
+import { ui } from '@/constants/interface';
 import { Ionicons } from '@expo/vector-icons';
+import { Image } from 'expo-image';
 import { openBrowserAsync } from 'expo-web-browser';
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
@@ -34,20 +36,20 @@ export default function TmdbSettings() {
     <View style={styles.card}>
       <TouchableOpacity style={styles.row} disabled={busy} accessibilityRole="button"
         accessibilityState={{ expanded }} onPress={() => { setExpanded(!expanded); setToken(''); }}>
-        <Ionicons name="film-outline" size={20} color="#4A90E2" />
+        <Ionicons name="film-outline" size={20} color={ui.accent} />
         <Text style={styles.title}>TMDB 影视资料</Text>
         <Text style={styles.status}>{status === 'device' ? '已配置' : status === 'build' ? '自带令牌' : '未配置'}</Text>
-        <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} size={18} color="#999" />
+        <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} size={18} color={ui.secondary} />
       </TouchableOpacity>
       {expanded && <View style={styles.body}>
-        <Text style={styles.help}>配置后，打开详情页时会用片名、别名和年份向 TMDB 查询海报、演职员及分集简介。令牌仅保存在本机安全存储中。留空时仍可使用片源自带的资料。</Text>
+        <Text style={styles.help}>匹配成功后，列表会显示 TMDB 海报，详情页会自动补充背景图、简介、演职员和分集资料。应用会向 TMDB 查询片名和匹配资料。本机令牌保存在系统安全存储中。</Text>
         <TouchableOpacity onPress={() => void openBrowserAsync('https://www.themoviedb.org/settings/api').catch(() => Alert.alert('暂时无法打开 TMDB'))}>
           <Text style={styles.link}>前往 TMDB 获取 API 读取访问令牌 ↗</Text>
         </TouchableOpacity>
         <TextInput style={styles.input} value={token} onChangeText={setToken} editable={!busy}
           maxLength={2056} autoCapitalize="none" autoCorrect={false} autoComplete="off" secureTextEntry
           accessibilityLabel="TMDB 读取令牌" placeholder={status === 'device' ? '输入新令牌以替换' : 'API Read Access Token'}
-          placeholderTextColor="#888" />
+          placeholderTextColor={ui.secondary} />
         <View style={styles.actions}>
           {status === 'device' && <TouchableOpacity disabled={busy} onPress={() => void save('')}>
             <Text style={styles.remove}>清除本机令牌</Text>
@@ -57,25 +59,30 @@ export default function TmdbSettings() {
             {busy ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.saveLabel}>验证并保存</Text>}
           </TouchableOpacity>
         </View>
-        <Text style={styles.credit}>This product uses the TMDB API but is not endorsed or certified by TMDB.</Text>
+        <View style={styles.attribution}>
+          <Image source={require('../../assets/images/tmdb-logo.png')} style={styles.tmdbLogo} contentFit="contain" accessible accessibilityLabel="TMDB" />
+          <Text style={styles.credit}>This product uses the TMDB API but is not endorsed or certified by TMDB.</Text>
+        </View>
       </View>}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  card: { backgroundColor: 'white', borderRadius: 14 },
+  card: { backgroundColor: ui.surface, borderRadius: 14 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 54, paddingHorizontal: 16 },
-  title: { flex: 1, fontSize: 16, color: '#222' },
-  status: { fontSize: 14, color: '#777' },
+  title: { flex: 1, fontSize: 16, color: ui.text },
+  status: { fontSize: 14, color: ui.secondary },
   body: { paddingHorizontal: 16, paddingBottom: 16, gap: 12 },
-  help: { color: '#555', fontSize: 13, lineHeight: 20 },
-  credit: { color: '#737373', fontSize: 11, lineHeight: 15 },
-  link: { color: '#2572C6', fontSize: 14, fontWeight: '500' },
-  input: { borderRadius: 10, paddingHorizontal: 12, height: 44, backgroundColor: '#F2F4F7', color: '#222' },
+  help: { color: ui.secondary, fontSize: 13, lineHeight: 20 },
+  attribution: { gap: 6 },
+  tmdbLogo: { width: 100, height: 13 },
+  credit: { color: ui.secondary, fontSize: 11, lineHeight: 15 },
+  link: { color: ui.accent, fontSize: 14, fontWeight: '500' },
+  input: { borderRadius: 10, paddingHorizontal: 12, height: 44, backgroundColor: ui.fill, color: ui.text },
   actions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 16, alignItems: 'center' },
-  remove: { color: '#CD382B', fontSize: 14 },
-  save: { backgroundColor: '#2572C6', paddingHorizontal: 20, minHeight: 42, justifyContent: 'center', borderRadius: 22 },
+  remove: { color: ui.danger, fontSize: 14 },
+  save: { backgroundColor: ui.accentFill, paddingHorizontal: 20, minHeight: 42, justifyContent: 'center', borderRadius: 22 },
   disabled: { opacity: 0.45 },
   saveLabel: { color: '#fff', fontWeight: '600' },
 });

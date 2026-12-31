@@ -1,10 +1,12 @@
+import { splitPlaylistAddress } from './playlist-headers';
+
 export function normalizeSubscriptionUrl(value: string): string {
-  const input = value.trim();
+  const input = splitPlaylistAddress(value.trim());
 
   let parsed: URL;
 
   try {
-    parsed = new URL(input);
+    parsed = new URL(input.address);
   } catch {
     throw new Error('请输入有效的订阅地址。');
   }
@@ -15,7 +17,9 @@ export function normalizeSubscriptionUrl(value: string): string {
 
   parsed.hash = '';
 
-  return parsed.toString();
+  const options = Object.entries(input.headers).sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, content]) => `${key}=${encodeURIComponent(content)}`);
+  return parsed.href + (options.length ? '|' + options.join('&') : '');
 }
 
 export function readSubscriptionShareLink(value: string): { url: string; name?: string } | null {

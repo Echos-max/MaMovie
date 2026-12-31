@@ -36,6 +36,11 @@ export type PlayerMediaInfo = {
   codec?: string;
   dynamicRange?: string;
   bitrate?: number;
+  enhancementActive?: boolean;
+  enhancementWidth?: number;
+  enhancementHeight?: number;
+  sourceDolbyVisionProfile?: number;
+  dolbyVisionFoldActive?: boolean;
   audio: PlayerTrack[];
   subtitles: PlayerTrack[];
 };
@@ -49,12 +54,18 @@ export type MarcoAVPlayerRef = {
   setPlaybackRate(rate: number): Promise<void>;
   selectTrack(type: 'audio' | 'subtitle', id: number): Promise<void>;
   togglePictureInPicture(): Promise<void>;
+  previewFrame(seconds: number): Promise<string | null>;
+  detectRepeatedAudio(url: string, headers: Record<string, string>): Promise<{ intro: number; outro: number } | null>;
+  stagePictureEpisodes(json: string): Promise<void>;
+  pictureHandoff(): Promise<{ token: string; position: number; completed: { token: string; duration: number }[] } | null>;
 };
 
 export type MarcoAVPlayerProps = ViewProps & {
   source?: string | null;
   headers?: Record<string, string>;
-  engine?: 'avplayer' | 'mpv';
+  engine?: 'avplayer' | 'mpv' | 'aether';
+  upscale?: boolean;
+  fullDolbyVision?: boolean;
   volume?: number;
   resizeMode?: 'fit' | 'fill' | 'stretch';
   onMediaInfo?: (event: NativeSyntheticEvent<PlayerMediaInfo>) => void;
@@ -88,7 +99,8 @@ export const MarcoAVPlayerView = forwardRef<
 
 MarcoAVPlayerView.displayName = 'MarcoAVPlayerView';
 
-const features = requireOptionalNativeModule<{ mpvSupported?: boolean }>('MarcoAVPlayer');
+const features = requireOptionalNativeModule<{ mpvSupported?: boolean; aetherSupported?: boolean }>('MarcoAVPlayer');
 export const mpvSupported = Boolean(features?.mpvSupported);
+export const aetherSupported = Boolean(features?.aetherSupported);
 export const MarcoRoutePicker = requireOptionalNativeModule('MarcoRoutePicker')
   ? requireNativeView<ViewProps>('MarcoRoutePicker') : null;

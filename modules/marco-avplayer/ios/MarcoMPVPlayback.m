@@ -325,7 +325,7 @@ static void releasePixels(void *info, const void *data, size_t size) {
 
 - (void)changeRate:(double)rate {
   dispatch_async(_commands, ^{
-    double speed = fmin(3, fmax(.5, rate));
+    double speed = fmin(4, fmax(.5, rate));
     if (!self.closed && self->_core) mpv_set_property(self->_core, "speed", MPV_FORMAT_DOUBLE, &speed);
   });
 }

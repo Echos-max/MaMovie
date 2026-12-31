@@ -1,5 +1,5 @@
 import { episodeCoordinates } from './episode-navigation';
-import { parseWorkTitle, workSearchTerms } from './movie-identity';
+import { parseWorkTitle, workSearchTerms, type WorkInfo } from './movie-identity';
 
 const TOKEN_KEY = 'marco.tmdb.read-token';
 const BASE_URL = 'https://api.themoviedb.org/3';
@@ -7,13 +7,20 @@ const IMAGE_BASE = 'https://image.tmdb.org/t/p/';
 const ENV_TOKEN = process.env.EXPO_PUBLIC_TMDB_TOKEN?.trim();
 const ENV_KEY = process.env.EXPO_PUBLIC_TMDB_API_KEY?.trim();
 
-async function storedToken() {
-    try {
-        const store = await import('expo-secure-store');
-        return await store.getItemAsync(TOKEN_KEY);
-    } catch {
-        return null;
-    }
+let tokenRead: Promise<string | null> | undefined;
+let accountRevision = 0;
+const accountListeners = new Set<() => void>();
+
+function storedToken() {
+    return tokenRead ??= import('expo-secure-store')
+        .then(store => store.getItemAsync(TOKEN_KEY))
+        .catch(() => { tokenRead = undefined; return null; });
+}
+
+export const tmdbAccountRevision = () => accountRevision;
+export function subscribeTmdbAccount(listener: () => void) {
+    accountListeners.add(listener);
+    return () => { accountListeners.delete(listener); };
 }
 
 export async function tmdbAccount() {
@@ -26,11 +33,18 @@ export async function setTmdbToken(value: string) {
     const token = value.trim().replace(/^Bearer\s+/i, '');
     if (!token) {
         await store.deleteItemAsync(TOKEN_KEY);
-        return;
+    } else {
+        if (/\s/.test(token) || token.length > 2048) throw new Error('请检查 TMDB 读取令牌格式。');
+        await tmdbFetch('/authentication', {}, undefined, token);
+        await store.setItemAsync(TOKEN_KEY, token);
     }
-    if (/\s/.test(token) || token.length > 2048) throw new Error('请检查 TMDB 读取令牌格式。');
-    await tmdbFetch('/authentication', {}, undefined, token);
-    await store.setItemAsync(TOKEN_KEY, token);
+    tokenRead = Promise.resolve(token || null);
+    searchCache.clear();
+    detailCache.clear();
+    seasonCache.clear();
+    artworkRetryAfter = 0;
+    accountRevision++;
+    accountListeners.forEach(listener => listener());
 }
 
 export interface TMDBMovie {
@@ -60,6 +74,7 @@ async function tmdbFetch(endpoint: string, params: Record<string, string> = {}, 
     try {
         const response = await fetch(url.toString(), { signal: controller.signal, headers });
         if (response.status === 401) throw new Error('TMDB 读取令牌无效，请在设置中更新。');
+        if (response.status === 429) artworkRetryAfter = Date.now() + 60_000;
         if (!response.ok) throw new Error('TMDB 请求失败，HTTP ' + response.status);
         return await response.json();
     } finally {
@@ -90,6 +105,10 @@ export const getPosterUrl = (path: string | null | undefined, size: string = 'w5
     return `${IMAGE_BASE}${size}${path}`;
 };
 
+export function tmdbImageUrl(path: string | null | undefined, size: string) {
+    return path && /^\/[\w.-]+\.(?:jpe?g|png|webp)$/i.test(path) ? getPosterUrl(path, size) : '';
+}
+
 // 5. 获取电影详情 (包含演职员、预告片)
 export const fetchMovieDetails = async (id: string) => {
     // append_to_response=credits,videos 可以一次性把演员和预告片数据拿回来，避免多次请求
@@ -111,6 +130,11 @@ export interface TmdbVodMetadata {
     production_countries?: { name: string }[];
     vote_average?: number;
     credits?: { cast: TmdbPerson[]; crew: TmdbPerson[] };
+    alternative_titles?: { titles?: { title?: string }[]; results?: { title?: string }[] };
+}
+
+export function vodBackdropUrl(metadata?: Pick<TmdbVodMetadata, 'backdrop_path' | 'poster_path'>) {
+    return tmdbImageUrl(metadata?.backdrop_path, 'w780') || tmdbImageUrl(metadata?.poster_path, 'w500');
 }
 
 type Candidate = {
@@ -122,6 +146,7 @@ type Candidate = {
     original_name?: string;
     release_date?: string;
     first_air_date?: string;
+    poster_path?: string | null;
 };
 
 type Logo = { file_path?: string; iso_639_1?: string; vote_average?: number; width?: number };
@@ -138,42 +163,146 @@ export function preferredTitleLogo(logos?: Logo[]) {
             || (b.width ?? 0) - (a.width ?? 0))[0]?.file_path;
 }
 
-export async function fetchVodMetadata(
-    title: string, year?: string | null, aliases?: string[], signal?: AbortSignal,
-): Promise<TmdbVodMetadata> {
+type Cached<T> = Map<string, { value: Promise<T>; expires: number }>;
+const searchCache: Cached<Candidate[]> = new Map();
+const detailCache: Cached<TmdbVodMetadata> = new Map();
+const seasonCache: Cached<TmdbEpisode[]> = new Map();
+
+function cached<T>(cache: Cached<T>, key: string, load: () => Promise<T>) {
+    const previous = cache.get(key);
+    if (previous && previous.expires > Date.now()) return previous.value;
+    cache.delete(key);
+    if (cache.size >= 512) cache.delete(cache.keys().next().value!);
+    const entry = { value: load(), expires: Date.now() + 60 * 60_000 };
+    cache.set(key, entry);
+    void entry.value.catch(() => { if (cache.get(key) === entry) cache.delete(key); });
+    return entry.value;
+}
+
+function readCandidates(query: string, useCache: boolean, signal?: AbortSignal): Promise<Candidate[]> {
+    const load = async (requestSignal?: AbortSignal) => {
+        const data = await tmdbFetch('/search/multi', { query }, requestSignal);
+        return Array.isArray(data.results) ? data.results : [];
+    };
+    return useCache ? cached(searchCache, query, load) : load(signal);
+}
+
+function readVodDetail(match: Candidate, useCache: boolean, signal?: AbortSignal): Promise<TmdbVodMetadata> {
+    const load = async (requestSignal?: AbortSignal) => {
+        const detail = await tmdbFetch('/' + match.media_type + '/' + match.id, {
+            append_to_response: 'credits,images,alternative_titles', include_image_language: 'zh,en,null',
+        }, requestSignal);
+        const seasons: TmdbVodMetadata['seasons'] = Array.isArray(detail.seasons)
+            ? detail.seasons.filter((season: { season_number: number }) => Number.isSafeInteger(season?.season_number))
+            : undefined;
+        return { ...detail, seasons, id: match.id, mediaType: match.media_type, logoPath: preferredTitleLogo(detail.images?.logos) };
+    };
+    return useCache ? cached(detailCache, `${match.media_type}:${match.id}`, load) : load(signal);
+}
+
+async function matchVod<T>(
+    { title, year, aliases }: WorkInfo,
+    useCache: boolean,
+    signal: AbortSignal | undefined,
+    accept: (match: Candidate, season: number | null, year: string, detail?: TmdbVodMetadata) => Promise<T | undefined>,
+    verifyAlternateTitle = false,
+): Promise<T> {
     const work = parseWorkTitle(title);
     const terms = workSearchTerms({ title, aliases });
     const normalized = new Set(terms.map(name => name.toLowerCase()));
-    const expectedYear = year || work.year;
+    const matchesName = (name: unknown) => typeof name === 'string' &&
+        normalized.has(name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase());
+    const expectedYear = year?.trim().match(/^\d{4}$/)?.[0] || work.year;
     for (const query of terms.slice(0, 3)) {
-        const data = await tmdbFetch('/search/multi', { query }, signal);
-        const candidates: Candidate[] = Array.isArray(data.results) ? data.results : [];
-        const matches = candidates.filter(item => {
+        if (signal?.aborted) throw new Error('TMDB 查询已取消。');
+        const candidates = await readCandidates(query, useCache, signal);
+        if (signal?.aborted) throw new Error('TMDB 查询已取消。');
+        const possible = candidates.filter(item => {
             if (!Number.isSafeInteger(item?.id) || (item.media_type !== 'movie' && item.media_type !== 'tv')) return false;
             if (work.season !== null && item.media_type !== 'tv') return false;
             const date = item.release_date || item.first_air_date;
             // A season can be released later than the premiere of the series.
             if (expectedYear && (work.season ?? 1) <= 1 && date?.slice(0, 4) !== expectedYear) return false;
-            return [item.title, item.name, item.original_title, item.original_name].some(name =>
-                typeof name === 'string' && normalized.has(name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()));
+            return true;
         });
-        if (!matches.length) continue;
+        const matches = possible.filter(item => [item.title, item.name, item.original_title, item.original_name].some(matchesName));
         if (matches.length > 1) throw new Error('TMDB 找到多个同名作品，无法确定要采用的资料。');
-        const [match] = matches;
-        const detail = await tmdbFetch('/' + match.media_type + '/' + match.id, {
-            append_to_response: 'credits,images', include_image_language: 'zh,en,null',
-        }, signal);
-        const seasons: TmdbVodMetadata['seasons'] = Array.isArray(detail.seasons)
-            ? detail.seasons.filter((season: { season_number: number }) => Number.isSafeInteger(season?.season_number))
-            : undefined;
-        if (work.season && work.season > 1) {
-            const season = seasons?.find(item => item.season_number === work.season);
-            if (!season || (expectedYear && ![season.air_date, match.first_air_date]
-                .some(date => date?.slice(0, 4) === expectedYear))) continue;
+        let match: Candidate | undefined = matches[0];
+        let verifiedDetail: TmdbVodMetadata | undefined;
+        if (!match && verifyAlternateTitle && expectedYear && (work.season ?? 1) <= 1 && possible.length === 1) {
+            const [candidate] = possible;
+            const detail = await readVodDetail(candidate, useCache, signal);
+            const aliases = detail.alternative_titles?.titles ?? detail.alternative_titles?.results;
+            if (Array.isArray(aliases) && aliases.some(entry => matchesName(entry?.title))) {
+                match = candidate;
+                verifiedDetail = detail;
+            }
         }
-        return { ...detail, seasons, id: match.id, mediaType: match.media_type, logoPath: preferredTitleLogo(detail.images?.logos) };
+        if (!match) continue;
+        const value = await accept(match, work.season, expectedYear, verifiedDetail);
+        if (value !== undefined) return value;
     }
     throw new Error('TMDB 没有找到匹配片名和年份的作品。');
+}
+
+function correctSeason(detail: TmdbVodMetadata, match: Candidate, number: number | null, year: string) {
+    if (number === null || number <= 1) return true;
+    const season = detail.seasons?.find(item => item.season_number === number);
+    return Boolean(season && (!year || [season.air_date, match.first_air_date].some(date => date?.slice(0, 4) === year)));
+}
+
+export function fetchVodMetadata(
+    title: string, year?: string | null, aliases?: string[], signal?: AbortSignal, useCache = false,
+): Promise<TmdbVodMetadata> {
+    return matchVod({ title, year, aliases }, useCache, signal, async (match, season, expectedYear, verifiedDetail) => {
+        const detail = verifiedDetail ?? await readVodDetail(match, useCache, signal);
+        return correctSeason(detail, match, season, expectedYear) ? detail : undefined;
+    }, true);
+}
+
+type ArtworkJob = () => Promise<void>;
+const artworkQueue: ArtworkJob[] = [];
+let artworkRequests = 0;
+let artworkRetryAfter = 0;
+
+function runArtworkQueue() {
+    while (artworkRequests < 3 && artworkQueue.length) {
+        const job = artworkQueue.shift()!;
+        artworkRequests++;
+        void job().finally(() => { artworkRequests--; runArtworkQueue(); });
+    }
+}
+
+export function fetchVodArtwork(work: WorkInfo, signal: AbortSignal, kind: 'poster' | 'backdrop' = 'poster'): Promise<string> {
+    return new Promise(resolve => {
+        const job = async () => {
+            signal.removeEventListener('abort', cancel);
+            try {
+                if (signal.aborted || Date.now() < artworkRetryAfter) return resolve('');
+                if (kind === 'backdrop') {
+                    const metadata = await fetchVodMetadata(work.title, work.year, work.aliases, signal, true);
+                    return resolve(vodBackdropUrl(metadata));
+                }
+                const path = await matchVod(work, true, signal, async (match, season, year) => {
+                    if (season === null || season <= 1) return match.poster_path ?? '';
+                    const detail = await readVodDetail(match, true, signal);
+                    return correctSeason(detail, match, season, year) ? detail.poster_path ?? '' : undefined;
+                });
+                resolve(tmdbImageUrl(path, 'w342'));
+            } catch {
+                resolve('');
+            }
+        };
+        const cancel = () => {
+            const index = artworkQueue.indexOf(job);
+            if (index >= 0) artworkQueue.splice(index, 1);
+            resolve('');
+        };
+        if (signal.aborted) return resolve('');
+        signal.addEventListener('abort', cancel, { once: true });
+        artworkQueue.push(job);
+        runArtworkQueue();
+    });
 }
 
 export interface TmdbEpisode {
@@ -186,13 +315,16 @@ export interface TmdbEpisode {
     runtime?: number;
 }
 
-export async function fetchVodSeason(seriesId: number, season: number, signal?: AbortSignal) {
+export async function fetchVodSeason(seriesId: number, season: number, signal?: AbortSignal, useCache = false) {
     if (!Number.isSafeInteger(seriesId) || seriesId <= 0 || !Number.isSafeInteger(season) || season < 0) {
         throw new Error('剧集参数无效。');
     }
-    const result = await tmdbFetch('/tv/' + seriesId + '/season/' + season, {}, signal);
-    const entries: TmdbEpisode[] = Array.isArray(result.episodes) ? result.episodes : [];
-    return entries.filter(item => item?.season_number === season && Number.isSafeInteger(item.episode_number));
+    const load = async (requestSignal?: AbortSignal) => {
+        const result = await tmdbFetch('/tv/' + seriesId + '/season/' + season, {}, requestSignal);
+        const entries: TmdbEpisode[] = Array.isArray(result.episodes) ? result.episodes : [];
+        return entries.filter(item => item?.season_number === season && Number.isSafeInteger(item.episode_number));
+    };
+    return useCache ? cached(seasonCache, `${seriesId}:${season}`, load) : load(signal);
 }
 
 export function matchEpisodeInfo(label: string, season: number, details: TmdbEpisode[]) {

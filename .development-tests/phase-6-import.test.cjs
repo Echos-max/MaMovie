@@ -28,6 +28,7 @@ async function main() {
     assert.ok(error instanceof SubscriptionDepot);
     assert.deepEqual(error.entries, [
       {name:'a',url:'https://feed.test/config.json'},
+      {name:'x.test',url:'https://x.test/live.m3u'},
       {name:'data.test',url:'https://data.test/a?b=//keep'},
     ]);
     return true;
@@ -126,6 +127,68 @@ async function main() {
   const respond = (body, url) => ({
     ok: true, url, headers: { get: () => null }, arrayBuffer: async () => Buffer.from(body),
   });
+  const requests = [];
+  global.fetch = async (url, options) => {
+    requests.push(url);
+    assert.equal(options.headers['User-Agent'], 'okhttp/3.12.13');
+    if (url.startsWith('http:')) throw new TypeError('The App Transport Security policy requires a secure connection.');
+    return respond('{"sites":[{"key":"secure","api":"./catalog","type":1}]}');
+  };
+  const secure = await parser.fetchAndParseTvBoxConfig('http://config.example.test/feeds/index?mode=tv');
+  assert.deepEqual(requests, [
+    'http://config.example.test/feeds/index?mode=tv', 'https://config.example.test/feeds/index?mode=tv',
+  ]);
+  assert.equal(secure.sites[0].api, 'https://config.example.test/feeds/catalog');
+  assert.equal(secure.configOriginUrl, requests[1]);
+
+  const gitHubRequests = [];
+  global.fetch = async (url, options) => {
+    gitHubRequests.push(url);
+    assert.equal(options.credentials, 'omit');
+    if (url.includes('raw.githubusercontent.com')) return new Response('unavailable', { status: 503 });
+    return respond('{"sites":[{"key":"mirror","api":"./catalog","type":1}]}', url);
+  };
+  const mirrored = await parser.fetchAndParseTvBoxConfig('https://github.com/example/catalog/blob/main/feeds/index.json');
+  assert.deepEqual(gitHubRequests, [
+    'https://raw.githubusercontent.com/example/catalog/main/feeds/index.json',
+    'https://cdn.jsdelivr.net/gh/example/catalog@main/feeds/index.json',
+  ]);
+  assert.equal(mirrored.configOriginUrl, gitHubRequests[0]);
+  assert.equal(mirrored.sites[0].api, 'https://raw.githubusercontent.com/example/catalog/main/feeds/catalog');
+  gitHubRequests.length = 0;
+  global.fetch = async url => { gitHubRequests.push(url); return new Response('', { status: 403 }); };
+  await assert.rejects(parser.fetchAndParseTvBoxConfig('https://raw.githubusercontent.com/example/catalog/main/index.json'), /403/);
+  assert.equal(gitHubRequests.length, 1);
+
+  const telegramPreview = '<div class="tgme_widget_message" data-post="samplechannel/12">' +
+    '<div class="tgme_widget_message_text"><b>公开测试片</b><br>简介</div>' +
+    '<video src="https://media.example.test/test.mp4"></video></div>' +
+    '<div class="tgme_widget_message" data-post="otherchannel/13"><video src="https://media.example.test/other.mp4"></video></div>';
+  const telegramRequests = [];
+  global.fetch = async (url, options) => {
+    telegramRequests.push(url);
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.redirect, 'error');
+    const before = new URL(url).searchParams.get('before');
+    return respond(before === '12' ? '' : telegramPreview, url);
+  };
+  const telegram = await parser.fetchAndParseTvBoxConfig('https://t.me/s/samplechannel');
+  await assert.rejects(parser.fetchAndParseTvBoxConfig('https://t.me/+privateInvite'), /公开频道/);
+  assert.equal(telegram.sites[0].apiKind, 'telegram');
+  const { telegramAdapter } = require('../src/services/source-adapters/telegram-adapter.ts');
+  const telegramSource = { id: 94, site_key: telegram.sites[0].siteKey, api: telegram.sites[0].api };
+  const telegramCatalog = await telegramAdapter.getCatalog(telegramSource, {});
+  assert.deepEqual(telegramCatalog.items.map(item => item.id), ['12']);
+  assert.equal((await telegramAdapter.getCatalog(telegramSource, { page: 2 })).hasMore, false);
+  const telegramSearch = await telegramAdapter.search(telegramSource, { keyword: '测试片' });
+  assert.equal(telegramSearch.items[0].title, '公开测试片');
+  assert(telegramRequests.some(url => new URL(url).searchParams.get('q') === '测试片'));
+  const telegramDetail = await telegramAdapter.getDetail(telegramSource, telegramSearch.items[0]);
+  assert.equal(telegramDetail.episodes.length, 1);
+  assert.equal((await telegramAdapter.getPlayback(telegramSource, telegramDetail.episodes[0])).url, 'https://media.example.test/test.mp4');
+  global.fetch = async () => respond('<html>no public posts</html>');
+  await assert.rejects(parser.fetchAndParseTvBoxConfig('https://t.me/emptychannel'), /没有可读帖子/);
+
   global.fetch = async () => respond(JSON.stringify({ data: { list: [
     { vod_id: 'show-1', vod_name: '长剧' },
   ] } }), 'https://vod.example.test/api?ac=list&t=3&token=fixture');
@@ -138,7 +201,7 @@ async function main() {
   const xmlVod = await parser.fetchAndParseTvBoxConfig('https://config.example.test/provide.xml');
   assert.equal(xmlVod.sites[0].siteType, 0);
   global.fetch = async () => respond('<rss><channel><item><title>资讯</title></item></channel></rss>');
-  await assert.rejects(parser.fetchAndParseTvBoxConfig('https://config.example.test/news.xml'), /点播目录/);
+  await assert.rejects(parser.fetchAndParseTvBoxConfig('https://config.example.test/news.xml'), /视频附件/);
   global.fetch = async () => respond(JSON.stringify({ list: [{ id: 1, name: '通用目录' }] }));
   await assert.rejects(parser.fetchAndParseTvBoxConfig('https://config.example.test/api'), /sites/);
 
@@ -156,7 +219,54 @@ async function main() {
       { key: 'vod', name: '点播', type: 1, api: 'https://api.example.test/vod' },
     ],
   });
-  assert.deepEqual(vodOnly.sites.map(site => site.siteKey), ['other-guard', 'vod']);
+  assert.deepEqual(vodOnly.sites.map(site => site.siteKey), ['other-guard', 'vod', 'live-list:直播:media.example.test/channels.m3u']);
+  assert.equal(vodOnly.sites.at(-1).apiKind, 'media-playlist');
+
+  const playlistText = '#EXTM3U\n#EXTINF:-1 group-title="资讯,本地" tvg-logo="images/logo.png",频道一\n' +
+    '#EXTVLCOPT:http-user-agent=Channel Client\n#EXTHTTP:{"Origin":"https://origin.example.test","Cookie":"private"}\n' +
+    'streams/live.m3u8|Referer=https%3A%2F%2Ffeed.example.test%2F\n' +
+    '#EXTINF:-1 group-title="资讯,本地",频道一\nhttps://backup.example.test/live.m3u8\n';
+  global.fetch = async (url, options) => {
+    assert.equal(url, 'https://config.example.test/channels');
+    assert.equal(options.headers['User-Agent'], 'Playlist Client');
+    return respond(playlistText, 'https://config.example.test/feeds/channels.m3u');
+  };
+  const playlist = await parser.fetchAndParseTvBoxConfig('https://config.example.test/channels|User-Agent=Playlist%20Client');
+  assert.equal(playlist.sites[0].apiKind, 'media-playlist');
+  const { mediaPlaylistAdapter: adapter } = require('../src/services/source-adapters/media-playlist-adapter.ts');
+  const source = { id: 37, site_key: 'media-list', api_kind: 'media-playlist', raw_json: JSON.stringify(playlist.sites[0].raw) };
+  assert.deepEqual(await adapter.getCategories(source), [{ id: 'all', name: '全部' }, { id: 'group:资讯,本地', name: '资讯,本地' }]);
+  const matches = await adapter.search(source, { keyword: '频道一' });
+  assert.equal(matches.items.length, 1);
+  const detail = await adapter.getDetail(source, matches.items[0]);
+  assert.equal(detail.posterUrl, 'https://config.example.test/feeds/images/logo.png');
+  assert.equal(detail.episodes.length, 2);
+  assert.deepEqual(await adapter.getPlayback(source, detail.episodes[0]), {
+    url: 'https://config.example.test/feeds/streams/live.m3u8', kind: 'media',
+    headers: { 'User-Agent': 'Channel Client', Origin: 'https://origin.example.test', Referer: 'https://feed.example.test/' },
+  });
+  assert.deepEqual((await adapter.getPlayback(source, detail.episodes[1])).headers, { 'User-Agent': 'Playlist Client' });
+  const embedded = parser.parseTvBoxConfig({ lives: [
+    { name: '内嵌列表', url: './channels.m3u|referer=https%3A%2F%2Fsource.example.test', ua: 'Embedded Client' },
+  ] }, 'https://config.example.test/box.json');
+  assert.equal(embedded.sites[0].api, 'https://config.example.test/channels.m3u');
+  assert.deepEqual(embedded.sites[0].raw.playlistHeaders, { 'User-Agent': 'Embedded Client', Referer: 'https://source.example.test' });
+  assert.deepEqual((await adapter.getCatalog(source, { categoryId: 'group:missing' })).items, []);
+
+  const txt = parser.parseLocalTvBoxConfig(Buffer.from('地方,#genre#\n天气,https://example.test/weather.m3u8\n'));
+  assert.equal(txt.sites[0].raw.playlist.entries[0].group, '地方');
+  assert.throws(() => parser.parseLocalTvBoxConfig(Buffer.from('#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nsegment.ts')), /单条 HLS/);
+  const rss = parser.parseLocalTvBoxConfig(Buffer.from('<rss version="2.0"><channel><title>视频订阅</title>' +
+    '<item><title>试播</title><enclosure url="https://example.test/clip.mp4" type="video/mp4" /></item>' +
+    '<item><title>音频</title><enclosure url="https://example.test/audio.mp3" type="audio/mpeg" /></item></channel></rss>'));
+  assert.equal(rss.name, '视频订阅');
+  assert.equal(rss.sites[0].raw.playlist.entries.length, 1);
+  assert.equal(rss.sites[0].raw.playlist.live, false);
+  const atom = parser.parseLocalTvBoxConfig(Buffer.from('<feed xmlns="http://www.w3.org/2005/Atom"><title>视频 Atom</title>' +
+    '<entry><title>预告</title><category term="电影" /><link rel="enclosure" type="video/mp4" href="https://example.test/clip.mp4" /></entry></feed>'));
+  assert.equal(atom.sites[0].raw.playlist.entries[0].group, '电影');
+  assert.equal(parser.parseTvBoxConfig({ video: { sites: plain.sites.map(site => site.raw) } }).sites[0].siteKey, 'test');
+  assert.equal(parser.parseTvBoxConfig(plain.sites.map(site => site.raw)).sites[0].siteKey, 'test');
 
   global.fetch = originalFetch;
   console.log('阶段 6 导入测试通过（TVBox 配置、直接 JSON/XML 点播、远程脚本、Base64 和图片封装）');

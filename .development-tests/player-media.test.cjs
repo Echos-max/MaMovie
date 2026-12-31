@@ -5,7 +5,7 @@ require.extensions['.ts'] = (mod, path) => mod._compile(ts.transpileModule(fs.re
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
 }).outputText,path);
 const {parseSubtitles, parseDanmaku, activeCues, searchTimedText, timedTextUrl} = require('../src/services/timed-text.ts');
-const {chooseEngine, dragRate, skipWindow, normalizeOptions, normalizeSkipTimes} = require('../src/services/player-options.ts');
+const {availableEngine, chooseEngine, dragRate, skipMarkers, skipWindow, normalizeOptions, normalizeSkipTimes} = require('../src/services/player-options.ts');
 
 async function run() {
   const cues = parseSubtitles('1\r\n00:00:29,250 --> 00:00:32,000\r\n<b>甲</b>\r\n乙 &amp; 丙\r\n\r\n2\r\n00:00:31,500 --> 00:00:33,000\r\n第二行');
@@ -50,9 +50,21 @@ async function run() {
   assert.deepEqual(normalizeSkipTimes({intro:Infinity,outro:2100}),{intro:0,outro:1800});
   assert.equal(skipWindow({intro:90,outro:90},150),undefined);
   assert.deepEqual(skipWindow({intro:80,outro:60},1800),{start:80,end:1740});
+  assert.deepEqual(skipMarkers({intro:10,outro:20},100),[
+    {label:'片头结束',percent:10},{label:'片尾开始',percent:80},
+  ]);
+  assert.deepEqual(skipMarkers({intro:90,outro:90},150),[]);
+  assert.equal(normalizeOptions({rate:8}).rate,4);
+  assert.equal(normalizeOptions({autoFallback:false}).autoFallback,false);
+  assert.equal(normalizeOptions({}).autoFallback,true);
   assert.equal(chooseEngine('auto','https://example.test/v.mkv?key=a'),'mpv');
   assert.equal(chooseEngine('auto','https://example.test/v.m3u8'),'avplayer');
   assert.equal(chooseEngine('avplayer','https://example.test/v.mkv'),'avplayer');
+  const enhanced = normalizeOptions({defaultEngine:'aether',upscale:true,fullDolbyVision:true});
+  assert.equal(enhanced.upscale,true);
+  assert.equal(enhanced.fullDolbyVision,true);
+  assert.equal(availableEngine(enhanced.defaultEngine,'https://example.test/v.mp4',true,true),'aether');
+  assert.equal(availableEngine(enhanced.defaultEngine,'https://example.test/v.mp4',true,false),'avplayer');
   assert.equal(dragRate(2,-500),1.25);
   assert.equal(dragRate(2,510),3);
   assert.equal(normalizeOptions({defaultEngine:'unknown'}).defaultEngine,'auto');

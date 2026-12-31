@@ -1,12 +1,12 @@
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  Image,
+  FlatList,
   ScrollView,
   StatusBar,
-  Dimensions,
+  useWindowDimensions,
   NativeSyntheticEvent,
   NativeScrollEvent,
   ActivityIndicator,
@@ -28,24 +28,21 @@ import {
 import { HomeCatalog } from '@/services/home-catalog';
 import { listMovieSourceRuntimeInfo, sourceLibraryVersion } from '@/services/source-library';
 import type { MovieItem } from '@/types/source-adapter';
-
-const { width, height } = Dimensions.get('window');
-const HEADER_MAX_HEIGHT = height * 0.65;
-
-const BG_COLORS = [
-  ['#7B8B9E', '#4B5E75', '#1C2838'],
-  ['#6B7280', '#374151', '#111827'],
-  ['#D4A373', '#B97A56', '#5C3A21'],
-  ['#3F4E6B', '#1E2A45', '#0B121E'],
-  ['#8B6B7B', '#5C3E4E', '#2A1923'],
-];
-
+import { MovieArtwork } from '@/components/movie-artwork';
+import { useTmdbArtworkAccount } from '@/hooks/use-tmdb-account';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { GlassButton } from '@/components/liquid-glass';
+import { HomeAmbientBackground } from '@/components/home-ambient-background';
 
 export default function HomeScreen() {
   const router = useRouter();
+  const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const bannerHeight = Math.max(320, Math.min(height * 0.66, width * 1.45));
+  const artworkAccount = useTmdbArtworkAccount();
 
-  const [activeIndex, setActiveIndex] = useState(0);
-  const scrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const [selection, setSelection] = useState<{ sourceId: number; index: number }>();
+  const [displayedArtwork, setDisplayedArtwork] = useState<Record<string, string>>({});
   const [scrollY] = useState(() => new Animated.Value(0));
 
   const [catalogSections, setCatalogSections] = useState<MovieSourceSection[]>([]);
@@ -67,7 +64,7 @@ export default function HomeScreen() {
         setCatalogSections(previous);
         if (!session.requested.size) return;
         if (!previous.some(section => section.items.length)) {
-          setActiveIndex(0);
+          setSelection(undefined);
           setLoading(true);
         }
         await loadMovieCatalogBySource({}, {
@@ -99,7 +96,10 @@ export default function HomeScreen() {
 
   const firstSource = visibleSections[0];
   const bannerMovies = firstSource?.items.slice(0, 5) ?? [];
-  const currentMovie = bannerMovies[activeIndex] ?? bannerMovies[0];
+  const selectedIndex = selection && selection.sourceId === firstSource?.source.id ? selection.index : 0;
+  const activeIndex = bannerMovies[selectedIndex] ? selectedIndex : 0;
+  const currentMovie = bannerMovies[activeIndex];
+  const currentArtwork = currentMovie ? displayedArtwork[`${currentMovie.sourceId}:${currentMovie.id}`] : undefined;
 
   // 其他影视源各自展示独立横向列表
   const otherSources = visibleSections.slice(1);
@@ -109,11 +109,11 @@ export default function HomeScreen() {
     const currentIndex = Math.round(contentOffsetX / width);
 
     if (
-      currentIndex !== activeIndex
+      firstSource && currentIndex !== activeIndex
       && currentIndex >= 0
       && currentIndex < bannerMovies.length
     ) {
-      setActiveIndex(currentIndex);
+      setSelection({ sourceId: firstSource.source.id, index: currentIndex });
     }
   };
 
@@ -126,6 +126,7 @@ export default function HomeScreen() {
         title: movie.title,
         posterUrl: movie.posterUrl || '',
         year: movie.year || '',
+        aliases: movie.aliases ? JSON.stringify(movie.aliases) : '',
         remarks: movie.remarks || '',
         detailUrl: movie.detailUrl || '',
       },
@@ -162,30 +163,24 @@ export default function HomeScreen() {
     extrapolateRight: 'clamp',
   });
 
-  const currentBgColors = BG_COLORS[activeIndex % BG_COLORS.length];
-
   return (
     <View style={styles.container}>
       <StatusBar barStyle="light-content" />
 
-      <LinearGradient
-        colors={currentBgColors as [string, string, string]}
-        style={StyleSheet.absoluteFill}
-      />
+      <HomeAmbientBackground uri={currentArtwork} />
 
-      <View style={styles.topBar}>
-        <Pressable
-          style={({ pressed }) => [
-            styles.searchBtn,
-            pressed && { opacity: 0.7 },
-          ]}
-          onPress={() => router.push('/search')}
-        >
-          <Ionicons name="search" size={24} color="#fff" />
-        </Pressable>
+      <View style={[styles.topBar, { top: insets.top + 8, right: insets.right + 16 }]}>
+        <GlassButton overMedia accessibilityLabel="搜索" onPress={() => router.push('/search')}>
+          <Ionicons name="search" size={21} color="#fff" />
+        </GlassButton>
       </View>
 
-      <Animated.ScrollView
+      <Animated.FlatList
+        data={otherSources}
+        keyExtractor={section => String(section.source.id)}
+        initialNumToRender={2}
+        maxToRenderPerBatch={2}
+        windowSize={3}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingBottom: 120 }}
         onScroll={Animated.event(
@@ -193,12 +188,13 @@ export default function HomeScreen() {
           { useNativeDriver: true },
         )}
         scrollEventThrottle={16}
-      >
+        ListHeaderComponent={<>
         {/* 顶部海报区 */}
         <Animated.View
           style={[
             styles.headerContainer,
             {
+              height: bannerHeight,
               transform: [
                 { scale: headerScale },
                 { translateY: headerTranslateY },
@@ -219,30 +215,25 @@ export default function HomeScreen() {
           ) : (
             <>
               <ScrollView
+                key={firstSource?.source.id}
                 horizontal
                 pagingEnabled
                 showsHorizontalScrollIndicator={false}
                 onScroll={handleScroll}
                 scrollEventThrottle={16}
-                ref={scrollRef}
                 style={StyleSheet.absoluteFill}
               >
-                {bannerMovies.map((movie) => (
-                  <View
-                    key={`${movie.sourceId}:${movie.id}`}
-                    style={styles.bannerItem}
-                  >
-                    <Image
-                      source={
-                        movie.posterUrl
-                          ? { uri: movie.posterUrl }
-                          : undefined
-                      }
-                      style={styles.bannerImage}
-                      resizeMode="cover"
-                    />
-                  </View>
-                ))}
+                {bannerMovies.map(movie => {
+                  const key = `${movie.sourceId}:${movie.id}`;
+                  return (
+                    <Pressable key={key} style={{ width, height: bannerHeight }} onPress={() => goToDetail(movie)}
+                      accessibilityRole="button" accessibilityLabel={`查看${movie.title}详情`}>
+                      <MovieArtwork work={movie} account={artworkAccount} kind="backdrop" fallback={movie.posterUrl}
+                        style={styles.bannerImage} onArtworkDisplay={uri => setDisplayedArtwork(previous =>
+                          previous[key] === uri ? previous : { ...previous, [key]: uri })} />
+                    </Pressable>
+                  );
+                })}
               </ScrollView>
 
               <LinearGradient
@@ -332,12 +323,7 @@ export default function HomeScreen() {
                         ]}
                         onPress={() => continueWatching(record)}
                       >
-                        <Image
-                          source={
-                            record.poster_url
-                              ? { uri: record.poster_url }
-                              : undefined
-                          }
+                        <MovieArtwork work={{ title: record.movie_title, year: record.year }} account={artworkAccount} fallback={record.poster_url}
                           style={[
                             styles.moviePoster,
                             { backgroundColor: '#333' },
@@ -389,12 +375,7 @@ export default function HomeScreen() {
                       ]}
                       onPress={() => goToDetail(movie)}
                     >
-                      <Image
-                        source={
-                          movie.posterUrl
-                            ? { uri: movie.posterUrl }
-                            : undefined
-                        }
+                      <MovieArtwork work={movie} account={artworkAccount} fallback={movie.posterUrl}
                         style={[
                           styles.moviePoster,
                           { backgroundColor: '#333' },
@@ -433,12 +414,7 @@ export default function HomeScreen() {
                       ]}
                       onPress={() => goToDetail(movie)}
                     >
-                      <Image
-                        source={
-                          movie.posterUrl
-                            ? { uri: movie.posterUrl }
-                            : undefined
-                        }
+                      <MovieArtwork work={movie} account={artworkAccount} fallback={movie.posterUrl}
                         style={[
                           styles.moviePoster,
                           { backgroundColor: '#333' },
@@ -456,9 +432,11 @@ export default function HomeScreen() {
               </>
             )}
 
-            {/* 其他影视源：每个源独立横向列表 */}
-            {otherSources.map((section) => (
-              <View key={section.source.id}>
+          </View>
+        </View>
+        </>}
+        renderItem={({ item: section }) => (
+              <View style={styles.sourceRow}>
                 <View style={styles.sectionHeader}>
                   <Text style={styles.sectionTitle}>
                     {section.source.name}
@@ -470,16 +448,19 @@ export default function HomeScreen() {
                   />
                 </View>
 
-                <ScrollView
+                <FlatList
+                  data={section.items}
+                  keyExtractor={movie => `${movie.sourceId}:${movie.id}`}
+                  initialNumToRender={4}
+                  maxToRenderPerBatch={4}
+                  windowSize={3}
                   horizontal
                   showsHorizontalScrollIndicator={false}
                   style={styles.movieListHorizontal}
                   nestedScrollEnabled={true}
                   directionalLockEnabled={true}
-                >
-                  {section.items.map((movie) => (
+                  renderItem={({ item: movie }) => (
                     <Pressable
-                      key={`${movie.sourceId}:${movie.id}`}
                       style={({ pressed }) => [
                         styles.movieCard,
                         pressed && {
@@ -489,12 +470,7 @@ export default function HomeScreen() {
                       ]}
                       onPress={() => goToDetail(movie)}
                     >
-                      <Image
-                        source={
-                          movie.posterUrl
-                            ? { uri: movie.posterUrl }
-                            : undefined
-                        }
+                      <MovieArtwork work={movie} account={artworkAccount} fallback={movie.posterUrl}
                         style={[
                           styles.moviePoster,
                           { backgroundColor: '#333' },
@@ -507,29 +483,24 @@ export default function HomeScreen() {
                         {movie.year || '未知'}
                       </Text>
                     </Pressable>
-                  ))}
-                </ScrollView>
+                  )}
+                />
               </View>
-            ))}
-          </View>
-        </View>
-      </Animated.ScrollView>
+        )}
+      />
     </View>
   );
 }
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#000' },
-  topBar: { position: 'absolute', top: 60, right: 20, zIndex: 10 },
-  searchBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.15)', justifyContent: 'center', alignItems: 'center', borderWidth: 1, borderColor: 'rgba(255,255,255,0.2)' },
+  topBar: { position: 'absolute', zIndex: 10 },
 
   headerContainer: {
-    height: HEADER_MAX_HEIGHT,
-    width: width,
+    width: '100%',
     position: 'relative',
     overflow: 'hidden',
     backgroundColor: 'transparent', // 让底部的动态颜色透过来
   },
-  bannerItem: { width: width, height: HEADER_MAX_HEIGHT },
   bannerImage: { width: '100%', height: '100%' },
 
   // === 关键修改：文字靠底部对齐 ===
@@ -541,7 +512,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 30,
     paddingBottom: 40, // 距离屏幕底部的距离，留出空间给圆点
   },
-  title: { fontSize: 56, color: '#fff', fontWeight: '300', fontStyle: 'italic', marginBottom: 15, letterSpacing: 4, textShadowColor: 'rgba(0, 0, 0, 0.5)', textShadowOffset: { width: 1, height: 1 }, textShadowRadius: 10 },
+  title: { fontSize: 40, color: '#fff', fontWeight: '700', marginBottom: 12, textShadowColor: '#0008', textShadowOffset: { width: 0, height: 1 }, textShadowRadius: 8 },
   metaText: { color: '#E2E8F0', fontSize: 15, marginBottom: 12, fontWeight: '500' },
   descText: { color: '#CBD5E1', fontSize: 14, lineHeight: 22, textAlign: 'center', marginBottom: 15 },
   rating: { color: '#94A3B8', fontSize: 13, marginBottom: 20, fontWeight: 'bold' },
@@ -564,6 +535,7 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 30,
     backgroundColor: 'rgba(0, 0, 0, 0.2)', // 叠加一点深色
   },
+  sourceRow: { backgroundColor: 'rgba(0, 0, 0, 0.2)' },
 
   sectionHeader: { flexDirection: 'row',
     justifyContent: 'space-between',
@@ -578,12 +550,11 @@ const styles = StyleSheet.create({
 
   movieListHorizontal: { paddingLeft: 20, marginBottom: 30 },
   movieCard: { width: 140, marginRight: 15 },
-  moviePoster: { width: 140, height: 210, borderRadius: 16, marginBottom: 10, resizeMode: 'cover' },
+  moviePoster: { width: 140, height: 210, borderRadius: 16, marginBottom: 10 },
   movieTitle: { color: '#fff', fontSize: 15, fontWeight: '500', marginBottom: 4 },
   movieYear: { color: '#94A3B8', fontSize: 13 },
 
   movieGrid: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 20, justifyContent: 'space-between' },
-  gridCard: { width: (width - 55) / 3, marginBottom: 20 },
   gridPoster: { width: '100%', aspectRatio: 2 / 3, borderRadius: 12, marginBottom: 8 },
   gridTitle: { color: '#fff', fontSize: 13, fontWeight: '500', marginBottom: 2 },
   gridYear: { color: '#94A3B8', fontSize: 12 },

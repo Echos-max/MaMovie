@@ -1,4 +1,6 @@
 import { resolveSourceHttpUrl } from './source-http-url';
+import { splitPlaylistAddress } from './playlist-headers';
+import { normalizeSubscriptionUrl } from './subscription-url';
 
 export interface DepotEntry {
   name: string;
@@ -25,8 +27,8 @@ export class SubscriptionDepot extends Error {
 
 export function readDepot(input: unknown, origin: string | null) {
   const wrapper = object(input);
-  const roots = [wrapper, object(wrapper.data), object(wrapper.config)];
-  if (roots.some(root => Array.isArray(root.sites) && root.sites.length)) return;
+  const roots = [wrapper, object(wrapper.data), object(wrapper.config), object(wrapper.video)];
+  if (roots.some(root => Array.isArray(root.sites) && root.sites.length || Array.isArray(root.lives) && root.lives.length)) return;
   const lists = Array.isArray(input) ? [input] : roots.flatMap(root =>
     [root.urls, root.storeHouse, root.storehouse, root.depots].filter(Array.isArray),
   );
@@ -36,15 +38,18 @@ export function readDepot(input: unknown, origin: string | null) {
   for (const row of lists.flat()) {
     const record = object(row);
     const address = text(row) || text(record.url) || text(record.sourceUrl) || text(record.link);
-    if (!address || record.type === 'live' || /\.(?:m3u|m3u8)(?:$|[?#])/i.test(address)) continue;
+    if (!address) continue;
+    const reference = splitPlaylistAddress(address);
     let url: URL;
-    try { url = resolveSourceHttpUrl(address, origin); } catch { continue; }
+    try { url = resolveSourceHttpUrl(reference.address, origin); } catch { continue; }
     if (url.username || url.password) continue;
     url.hash = '';
-    if (entries.has(url.href) || url.href === origin) continue;
+    const suffix = Object.entries(reference.headers).map(([name, value]) => name + '=' + encodeURIComponent(value)).join('&');
+    const importUrl = normalizeSubscriptionUrl(url.href + (suffix ? '|' + suffix : ''));
+    if (entries.has(importUrl) || url.href === origin) continue;
     const name = text(record.name) || text(record.sourceName) || text(record.title) || url.hostname;
-    entries.set(url.href, { url: url.href, name });
+    entries.set(importUrl, { url: importUrl, name });
   }
   if (entries.size) return new SubscriptionDepot([...entries.values()], origin);
-  throw new Error('多仓中没有可导入的点播地址。本地文件中的相对地址需要 configOriginUrl。');
+  throw new Error('多仓中没有可导入的订阅地址。本地文件中的相对地址需要 configOriginUrl。');
 }

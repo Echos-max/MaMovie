@@ -1,6 +1,7 @@
+import { ui } from '@/constants/interface';
 import React, { useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { FormSheet } from './form-sheet';
 import type { MovieSourceRecord } from '@/types/subscription';
 import { enableCspPlugin, inspectCspPlugin, jvmModule, matchingBindings, pluginState, pluginTarget, revokeCspPlugin,
   type Inspection } from '@/services/source-adapters/csp-jvm-plugins';
@@ -83,6 +84,7 @@ export function CspPluginEditor({ source, sources, onClose, onChange }: {
     {!!error && <Text selectable style={styles.problem}>{error}</Text>}
     {report && <>
       <Text style={styles.name}>{report.format}　{(report.size / 1048576).toFixed(2)} MB　{report.classes.length} 个候选类</Text>
+      {!!report.androidNativeEntries && <Text style={styles.note}>归档包含 {report.androidNativeEntries} 个 Android 原生库。入口列出后，仍需逐源检测运行结果。</Text>}
       <Text selectable style={styles.note}>SHA-256　{report.sha256}</Text>
       {!compatible && <Text style={styles.problem}>{canSelect ? '请从下方选择匹配的入口。' : '此包不包含订阅要求的入口类。'}</Text>}
       {!!bindings.length && <View style={styles.row}>
@@ -93,36 +95,28 @@ export function CspPluginEditor({ source, sources, onClose, onChange }: {
       </View>}
     </>}
   </View>;
-  return <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={() => { if (!busy) onClose(); }}>
-    <SafeAreaView style={styles.screen} edges={['bottom','left','right']}>
-      <View style={styles.nav}>
-        <Text style={styles.title}>CSP 插件管理</Text>
-        <Pressable onPress={onClose} disabled={busy} hitSlop={12}><Text style={styles.link}>关闭</Text></Pressable>
-      </View>
-      <FlatList contentContainerStyle={{ paddingBottom: 40 }} ListHeaderComponent={header}
+  return <FormSheet title="CSP 插件管理" busy={busy} onClose={onClose}>
+      <FlatList contentContainerStyle={styles.list} ListHeaderComponent={header}
         data={report?.classes ?? []} keyExtractor={value => value}
         renderItem={({item}) => <Pressable disabled={!canSelect || busy} onPress={() => setSelected(item)}
           style={[styles.item, entry === item && styles.current]}>
           <Text style={styles.name}>{entry === item ? '✓  ' : ''}{item.replace(/^com\.github\.catvod\.spider\./,'')}</Text>
         </Pressable>} />
-    </SafeAreaView>
-  </Modal>;
+  </FormSheet>;
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, paddingHorizontal: 20, backgroundColor: '#F4F5F9' },
-  nav: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 64 },
-  title: { fontSize: 19, fontWeight: '700', color: '#171921' },
-  link: { color: '#2363BA', fontSize: 16 },
-  content: { backgroundColor: '#fff', padding: 16, borderRadius: 15, gap: 12, marginBottom: 14 },
-  name: { color: '#1C232F', fontSize: 15, fontWeight: '600' },
-  note: { color: '#556277', fontSize: 13, lineHeight: 20 },
+  list: { paddingHorizontal: 20, paddingBottom: 32 },
+  title: { color: ui.text, fontSize: 19, fontWeight: '700' },
+  content: { backgroundColor: ui.surface, padding: 16, borderRadius: 15, gap: 12, marginBottom: 14 },
+  name: { color: ui.text, fontSize: 15, fontWeight: '600' },
+  note: { color: ui.secondary, fontSize: 13, lineHeight: 20 },
   row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
-  action: { paddingHorizontal: 12, minHeight: 44, justifyContent: 'center', backgroundColor: '#2267BD', borderRadius: 11 },
+  action: { paddingHorizontal: 12, minHeight: 44, justifyContent: 'center', backgroundColor: ui.accentFill, borderRadius: 11 },
   buttonText: { color: '#fff', fontSize: 14, fontWeight: '500' },
-  problem: { color: '#B42F29', fontSize: 14, lineHeight: 21 },
+  problem: { color: ui.danger, fontSize: 14, lineHeight: 21 },
   remove: { alignSelf: 'flex-start', paddingVertical: 8 },
-  removeText: { color: '#B42F29', fontSize: 14, fontWeight: '600' },
-  item: { padding: 13, borderRadius: 10, marginBottom: 6, backgroundColor: 'white' },
-  current: { backgroundColor: '#CDE6FF' },
+  removeText: { color: ui.danger, fontSize: 14, fontWeight: '600' },
+  item: { padding: 13, borderRadius: 10, marginBottom: 6, backgroundColor: ui.surface },
+  current: { backgroundColor: ui.selected },
 });

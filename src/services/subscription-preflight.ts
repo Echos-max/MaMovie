@@ -1,5 +1,6 @@
 import type { MovieSourceRecord, ParsedTvBoxConfig } from '../types/subscription';
 import { playbackSettingsJson } from './source-adapters/parse-services';
+import { resolveYingxiaPortScriptUrl } from './source-adapters/yingxia-port-manifest';
 import { getSourceRuntimeInfo } from './source-capabilities';
 import { checkSource, type SourceCheckResult } from './source-check';
 import type { ScriptOverride } from './script-extension-config';
@@ -28,10 +29,19 @@ export async function checkSubscriptionBeforeImport(
         searchable: Number(site.searchable), quick_search: Number(site.quickSearch), filterable: Number(site.filterable),
         ext_json: JSON.stringify(site.ext), raw_json: JSON.stringify(site.raw), sort_order: index,
         subscription_config_origin_url: config.configOriginUrl,
+        subscription_yingxia_ports_json: config.yingxiaPorts ? JSON.stringify(config.yingxiaPorts) : null,
         subscription_parse_services_json: playbackSettings,
         script_override_json: scriptOverride,
         csp_route: site.apiKind === 'csp-plugin' ? 'builtin' : undefined,
       };
+      // A declared port can be exercised before the subscription has a durable
+      // ID. Use the script adapter directly so preflight never binds a JVM archive.
+      const portable = resolveYingxiaPortScriptUrl(source);
+      if (portable) {
+        source.api = portable;
+        source.api_kind = 'javascript';
+        source.csp_route = undefined;
+      }
       try {
         const runtime = getSourceRuntimeInfo(source);
         if (runtime.capabilities.catalog.status !== 'supported') {

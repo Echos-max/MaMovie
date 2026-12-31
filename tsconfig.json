@@ -20,6 +20,7 @@
   ],
   "exclude": [
     "node_modules",
+    "build/yingxia-builder/**",
     "marco-ios-runtime-lab/**",
     ".development-backups/**",
     ".dependency-backup-*/**"

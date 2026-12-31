@@ -15,6 +15,7 @@ export interface MovieSourceRuntimeEntry {
   runtime: SourceRuntimeInfo;
   capabilities: SourceCapabilities;
   subscriptionEnabled: boolean;
+  subscriptionName?: string;
 }
 
 /** Compare runtime revisions without retaining tokens or whole scripts in screen keys. */
@@ -22,8 +23,9 @@ export function sourceLibraryVersion(entries: MovieSourceRuntimeEntry[]) {
   return JSON.stringify([
     gatewayRevision(),
     activePacks().filter(pack => pack.enabled).map(pack => [pack.id, pack.updatedAt]),
-    entries.map(({source, runtime, capabilities}) => [
+    entries.map(({ source, runtime, capabilities, subscriptionName }) => [
       source.subscription_id, source.id, source.name, source.site_key, source.subscription_synced_at,
+      source.pinned, source.custom_group, subscriptionName,
       source.script_override_revision, runtime.adapterId, capabilities.catalog.status, capabilities.playback.status,
     ]),
   ]);
@@ -66,8 +68,22 @@ export async function listMovieSourceRuntimeInfo(
         runtime,
         capabilities: runtime.capabilities,
         subscriptionEnabled: subscription?.enabled === 1,
+        subscriptionName: subscription?.name,
       };
     });
+}
+
+export function groupSourceEntries(entries: MovieSourceRuntimeEntry[]) {
+  const groups = new Map<string, { key: string; title: string; entries: MovieSourceRuntimeEntry[] }>();
+  for (const entry of entries) {
+    const { source } = entry;
+    const title = source.pinned ? '已置顶' : source.custom_group || entry.subscriptionName || '影视源';
+    const key = source.pinned ? 'pinned' : source.custom_group ? 'group:' + title : 'subscription:' + source.subscription_id;
+    const group = groups.get(key) ?? { key, title, entries: [] };
+    group.entries.push(entry);
+    groups.set(key, group);
+  }
+  return [...groups.values()];
 }
 
 export async function listMovieSourcesWithCapability(

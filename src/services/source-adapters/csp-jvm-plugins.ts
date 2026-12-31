@@ -20,7 +20,7 @@ export interface CspPluginPreparationResult {
   failed: { sourceId: number; archiveUrl: string; error: string }[];
 }
 
-export type Inspection = { format: string; size: number; sha256: string; classes: string[] };
+export type Inspection = { format: string; size: number; sha256: string; classes: string[]; androidNativeEntries?: number };
 const prefix = 'com.github.catvod.spider.';
 let loadModule: (() => CspJvmModule | null) | undefined;
 
@@ -156,7 +156,7 @@ async function prepareCspPluginsSerial(all: MovieSourceRecord[]): Promise<CspPlu
     return report;
   }
 
-  const groups = new Map<string, MovieSourceRecord>();
+  const groups = new Map<string, { source: MovieSourceRecord; target: NonNullable<ReturnType<typeof pluginTarget>> }[]>();
   for (const source of all) {
     if (pluginState(source)) {
       report.skipped += 1;
@@ -168,27 +168,30 @@ async function prepareCspPluginsSerial(all: MovieSourceRecord[]): Promise<CspPlu
       continue;
     }
     const key = `${target.archiveUrl}\n${target.md5}`;
-    if (!groups.has(key)) groups.set(key, source);
+    const group = groups.get(key) ?? [];
+    group.push({ source, target });
+    groups.set(key, group);
   }
 
-  for (const source of groups.values()) {
-    const target = pluginTarget(source);
-    if (!target) continue;
+  for (const group of groups.values()) {
     try {
-      const info = await inspectCspPlugin(source);
-      const bindings = matchingBindings(source, all, info);
-      if (!bindings.length) {
-        report.skipped += 1;
-        continue;
+      // The archive may contain only some of the classes listed in the subscription.
+      const info = await inspectCspPlugin(group[0].source);
+      const classes = new Set(info.classes);
+      const bindings = [];
+      for (const { source, target } of group) {
+        if (classes.has(target.className)) bindings.push(target.binding);
+        else report.failed.push({ sourceId: source.id, archiveUrl: target.archiveUrl, error: '订阅声明的插件包缺少此片源入口。' });
       }
+      if (!bindings.length) continue;
       await enableCspPlugin(info, bindings);
       report.enabled += bindings.length;
     } catch (error) {
-      report.failed.push({
-        sourceId: source.id,
-        archiveUrl: target.archiveUrl,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      for (const { source, target } of group) {
+        if (report.failed.some(failure => failure.sourceId === source.id)) continue;
+        report.failed.push({ sourceId: source.id, archiveUrl: target.archiveUrl,
+          error: error instanceof Error ? error.message : String(error) });
+      }
     }
   }
   return report;

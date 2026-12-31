@@ -4,6 +4,10 @@ const path = require('node:path');
 
 if (process.env.EAS_BUILD_PLATFORM === 'ios') {
   require('./prepare-ios-media')();
+  if (process.env.MARCO_AETHER === '1') {
+    const target = process.env.MARCO_JVM_TARGET === 'simulator' ? 'simulator' : 'device';
+    execFileSync('bash', [path.join(__dirname, 'build-aether-ios.sh'), target], { stdio: 'inherit' });
+  }
 }
 
 if (process.env.MARCO_CATPAW_NODE === '1' && process.env.EAS_BUILD_PLATFORM !== 'android') {

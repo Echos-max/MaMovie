@@ -1,6 +1,6 @@
-import { readWatchProgress } from '@/services/database';
-import { findEpisode } from '@/services/episode-navigation';
-import React, { useContext, useEffect, useState } from 'react';
+import { readPlayerOptions, readWatchProgress } from '@/services/database';
+import { episodeSeasons, findEpisode, groupEpisodeLines, sameEpisode } from '@/services/episode-navigation';
+import React, { useEffect, useState } from 'react';
 import {
     View,
     Text,
@@ -9,20 +9,27 @@ import {
     ScrollView,
     TouchableOpacity,
     StatusBar,
-    Dimensions,
+    useWindowDimensions,
     Animated,
-    Platform,
     ActivityIndicator,
     Alert,
 } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
+import { openBrowserAsync } from 'expo-web-browser';
 import { findPlayableCatalog, resolveFallback, type ResolvedEpisode } from '@/services/playback-routing';
 import { rememberPlayback } from '@/services/playback-session';
 import { VodWebInteractionRequired } from '@/services/source-adapters/vod-playback-resolver';
 import { Ionicons } from '@expo/vector-icons';
-import { TabBarVisibilityContext } from '@/components/app-tabs';
-import { fetchMovieDetails, fetchVodMetadata, getPosterUrl, type TmdbVodMetadata } from '@/services/tmdb';
-import type { MovieDetail, MovieEpisode, MovieItem, PlaybackResult } from '@/types/source-adapter';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { LinearGradient } from 'expo-linear-gradient';
+import { GlassButton } from '@/components/liquid-glass';
+import { EpisodeGrid } from '@/components/episode-grid';
+import { FormSheet } from '@/components/form-sheet';
+import { fetchMovieDetails, getPosterUrl, matchEpisodeInfo, tmdbImageUrl, vodBackdropUrl } from '@/services/tmdb';
+import { useVodMetadata } from '@/hooks/use-vod-metadata';
+import { ArtworkImage } from '@/components/movie-artwork';
+import { parseWorkTitle, movieAliasesFromRoute } from '@/services/movie-identity';
+import type { MovieDetail, MovieItem, PlaybackResult } from '@/types/source-adapter';
 import type { MovieSourceRecord } from '@/types/subscription';
 import { listMovieSourceRuntimeInfo } from '@/services/source-library';
 import {
@@ -30,8 +37,6 @@ import {
     getSourcePlayback,
 } from '@/services/source-adapter-runtime';
 
-const { width, height } = Dimensions.get('window');
-const HEADER_HEIGHT = height * 0.55;
 const LINES = ['线路一 (默认)', '线路二 (备用)', '线路三 (高清)'];
 
 const FALLBACK_MOVIE = {
@@ -60,14 +65,11 @@ function getRouteValue(value: string | string[] | undefined): string | undefined
     return undefined;
 }
 
-type SourceLine = {
-    key: string;
-    name: string;
-    episodes: MovieEpisode[];
-};
-
 export default function DetailScreen() {
     const router = useRouter();
+    const insets = useSafeAreaInsets();
+    const { width, height } = useWindowDimensions();
+    const heroHeight = Math.max(325, Math.min(height * 0.57, width * 1.35));
     const params = useLocalSearchParams<{
         id?: string | string[];
         sourceId?: string | string[];
@@ -79,6 +81,7 @@ export default function DetailScreen() {
         title?: string | string[];
         posterUrl?: string | string[];
         year?: string | string[];
+        aliases?: string | string[];
         remarks?: string | string[];
         detailUrl?: string | string[];
     }>();
@@ -93,16 +96,10 @@ export default function DetailScreen() {
     const routeTitle = getRouteValue(params.title);
     const routePosterUrl = getRouteValue(params.posterUrl);
     const routeYear = getRouteValue(params.year);
+    const routeAliases = getRouteValue(params.aliases);
     const routeRemarks = getRouteValue(params.remarks);
     const routeDetailUrl = getRouteValue(params.detailUrl);
     const isSourceRoute = Boolean(sourceId || movieId);
-
-    const { setIsHidden } = useContext(TabBarVisibilityContext);
-
-    useEffect(() => {
-        setIsHidden(true);
-        return () => setIsHidden(false);
-    }, [setIsHidden]);
 
     const [movie, setMovie] = useState<any>(null);
     const playbackRequest = React.useRef(0);
@@ -117,14 +114,24 @@ export default function DetailScreen() {
     const [sourceLoadError, setSourceLoadError] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
     const [playbackLoading, setPlaybackLoading] = useState(false);
-    const [scrape, setScrape] = useState<{ key: string; metadata: TmdbVodMetadata }>();
-    const [scraping, setScraping] = useState(false);
     const [reverseEpisodes, setReverseEpisodes] = useState(false);
 
     const [activeEpisode, setActiveEpisode] = useState(1);
     const [activeLine, setActiveLine] = useState(0);
+    const [episodeSheet, setEpisodeSheet] = useState(false);
 
     const [scrollY] = useState(() => new Animated.Value(0));
+    const defaultSeason = parseWorkTitle(sourceDetail?.title || routeTitle || '').season ?? 1;
+    const sourceLines = groupEpisodeLines(sourceDetail?.episodes ?? []);
+    const currentSourceLine = sourceLines[activeLine] || sourceLines[0];
+    const groups = episodeSeasons(currentSourceLine?.episodes ?? [], defaultSeason);
+    const seasons = [...groups.keys()].sort((a, b) => a - b);
+    const season = seasons.find(value => groups.get(value)?.some(entry => entry.index === activeEpisode - 1))
+        ?? seasons[0] ?? defaultSeason;
+    const seasonEntries = groups.get(season) ?? [];
+    const { metadata, scraping, episodeInfo, scrapeDetails } = useVodMetadata(
+        !loading && !sourceLoadError ? sourceDetail : null, season,
+    );
 
     useEffect(() => {
         let isMounted = true;
@@ -161,6 +168,7 @@ export default function DetailScreen() {
                         posterUrl: routePosterUrl || null,
                         detailUrl: routeDetailUrl || null,
                         year: routeYear || null,
+                        aliases: movieAliasesFromRoute(routeAliases),
                         remarks: routeRemarks || null,
                     };
 
@@ -176,7 +184,7 @@ export default function DetailScreen() {
                     let latest = progress;
                     let detailUrl = routeDetailUrl;
                     let preferredLine = '';
-                    if (!original.episodes.length && original.title) {
+                    if (!original.episodes.length && original.title && !original.officialWatchUrl) {
                         // Keep the original metadata visible while looking for an in-app playlist.
                         setSourceRecord(entry.source);
                         setSourceDetail(original);
@@ -198,7 +206,7 @@ export default function DetailScreen() {
                     }
                     setEffectiveDetailUrl(detailUrl);
                     setSourceRecord(selectedSource);
-                    setSourceDetail(data);
+                    setSourceDetail({ ...data, aliases: data.aliases?.length ? data.aliases : item.aliases });
                     setMovie(null);
 
                     const lineKeys = Array.from(new Set(
@@ -295,11 +303,11 @@ export default function DetailScreen() {
         return () => {
             isMounted = false;
         };
-    }, [id, sourceId, movieId, isSourceRoute, requestedEpisodeId, requestedEpisodeName, requestedLineId, routeTitle, routePosterUrl, routeYear, routeRemarks, routeDetailUrl]);
+    }, [id, sourceId, movieId, isSourceRoute, requestedEpisodeId, requestedEpisodeName, requestedLineId, routeTitle, routePosterUrl, routeYear, routeRemarks, routeDetailUrl, routeAliases]);
 
     const imageTranslateY = scrollY.interpolate({
-        inputRange: [0, HEADER_HEIGHT],
-        outputRange: [0, HEADER_HEIGHT * 0.4],
+        inputRange: [0, heroHeight],
+        outputRange: [0, heroHeight * 0.4],
         extrapolate: 'clamp',
     });
 
@@ -334,28 +342,14 @@ export default function DetailScreen() {
         );
     }
 
-    const detailKey = JSON.stringify([sourceId, movieId]);
-    const metadata = scrape?.key === detailKey ? scrape?.metadata : undefined;
-    const scrapeDetails = async () => {
-        if (!sourceDetail || scraping) return;
-        setScraping(true);
-        try {
-            setScrape({ key: detailKey, metadata: await fetchVodMetadata(sourceDetail.title, sourceDetail.year) });
-        } catch (error) {
-            Alert.alert('刮削失败', error instanceof Error ? error.message : '无法获取影片资料。');
-        } finally {
-            setScraping(false);
-        }
-    };
-
     const displayMovie = sourceDetail
         ? {
             title: sourceDetail.title,
             overview: metadata?.overview || sourceDetail.overview,
             release_date: metadata?.release_date || metadata?.first_air_date || sourceDetail.year || '',
-            production_countries: metadata?.production_countries || [],
+            production_countries: metadata?.production_countries,
             status: 'Released',
-            vote_average: metadata?.vote_average || 0,
+            vote_average: metadata?.vote_average || sourceDetail.rating || 0,
             backdrop_path: metadata?.backdrop_path,
             poster_path: metadata?.poster_path,
             credits: metadata?.credits || { crew: [], cast: [] },
@@ -367,7 +361,7 @@ export default function DetailScreen() {
             ? displayMovie.release_date.split('-')[0]
             : '未知年份');
 
-    const country = displayMovie.production_countries?.[0]?.name || (sourceDetail ? '影视资源' : '未知地区');
+    const country = displayMovie.production_countries?.[0]?.name || sourceDetail?.region || (sourceDetail ? '影视资源' : '未知地区');
 
     const statusText = sourceDetail
         ? (sourceDetail.episodes.length ? '可选集' : '暂无线路')
@@ -381,63 +375,37 @@ export default function DetailScreen() {
 
     const displayCast = [
         ...(director ? [{
-            id: director.id,
+            id: `director-${director.id}`,
             name: director.name,
             role: '导演',
             profile_path: director.profile_path
-        }] : []),
-        ...cast.slice(0, 5).map((c: any) => ({
+        }] : (sourceDetail?.directors ?? []).slice(0, 1).map(name => ({ id: `director-${name}`, name, role: '导演', profile_path: null }))),
+        ...(cast.length ? cast.slice(0, 5).map((c: any) => ({
             id: c.id,
             name: c.name,
             role: c.character || '演员',
             profile_path: c.profile_path
-        }))
+        })) : (sourceDetail?.actors ?? []).slice(0, 5).map(name => ({ id: `actor-${name}`, name, role: '演员', profile_path: null })))
     ];
 
-    const sourceLines: SourceLine[] = [];
-
-    if (sourceDetail) {
-        const lineMap = new Map<string, SourceLine>();
-
-        sourceDetail.episodes.forEach((episode) => {
-            const key = episode.lineId || episode.lineName || 'default';
-            const existing = lineMap.get(key);
-
-            if (existing) {
-                existing.episodes.push(episode);
-            } else {
-                lineMap.set(key, {
-                    key,
-                    name: episode.lineName || `线路${lineMap.size + 1}`,
-                    episodes: [episode],
-                });
-            }
-        });
-
-        sourceLines.push(...lineMap.values());
-    }
-
-    const currentSourceLine = sourceLines[activeLine] || sourceLines[0];
-
-    const bgImageUri = (metadata?.backdrop_path ? getPosterUrl(metadata.backdrop_path, 'w780') : null)
-        || sourceDetail?.posterUrl
-        || getPosterUrl(
-            displayMovie.backdrop_path || displayMovie.poster_path,
-            'w780'
-        )
-        || displayMovie.backdrop_path
-        || FALLBACK_MOVIE.backdrop_path;
+    const backdropUrl = sourceDetail
+        ? vodBackdropUrl(metadata)
+        : getPosterUrl(displayMovie.backdrop_path || displayMovie.poster_path, 'w780');
+    const fallbackBackdrop = sourceDetail?.posterUrl || routePosterUrl;
+    const episodeBackdrop = backdropUrl || fallbackBackdrop;
 
     const episodes = sourceDetail
-        ? (currentSourceLine?.episodes || []).map((episode, index) => ({
-            id: index + 1,
-            title: episode.name,
-            img: bgImageUri,
-        }))
+        ? seasonEntries.map(({ episode, index, label }) => {
+            const details = matchEpisodeInfo(episode.name, season, episodeInfo);
+            return { id: index + 1, label, title: details?.name || episode.name, overview: details?.overview,
+                img: tmdbImageUrl(details?.still_path, 'w300') || episodeBackdrop };
+        })
         : [1, 2, 3, 4, 5, 6].map((num) => ({
             id: num,
+            label: String(num),
             title: `第 ${num} 集`,
-            img: bgImageUri,
+            img: episodeBackdrop,
+            overview: undefined,
         }));
 
     const orderedEpisodes = reverseEpisodes ? [...episodes].reverse() : episodes;
@@ -447,9 +415,18 @@ export default function DetailScreen() {
         /\bHDR10\+/i.test(reportedMedia) ? 'HDR10+' : /\bHDR10\b/i.test(reportedMedia) ? 'HDR10' : '',
         /杜比视界|Dolby Vision/i.test(reportedMedia) ? '杜比视界' : '',
     ].filter(Boolean);
-    const usesWebPlaylist = Boolean(sourceDetail?.webPlaylist && episodes.length === 0);
+    const officialWatchUrl = sourceDetail?.officialWatchUrl;
+    const usesWebPlaylist = Boolean((sourceDetail?.webPlaylist || officialWatchUrl) && episodes.length === 0);
 
     const playSelectedEpisode = async () => {
+        if (officialWatchUrl) {
+            try {
+                const url = new URL(officialWatchUrl);
+                if (url.protocol !== 'https:' || url.username || url.password) throw new Error('无效的官网网址');
+                await openBrowserAsync(url.href);
+            } catch { Alert.alert('暂时无法打开官网'); }
+            return;
+        }
         if (!sourceDetail || !sourceRecord) {
             Alert.alert('暂不可播放', '当前影片没有可用的播放源。');
             return;
@@ -479,7 +456,10 @@ export default function DetailScreen() {
                     title: sourceDetail.title, aliases: sourceDetail.aliases, year: sourceDetail.year || routeYear || null,
                     detailUrl: effectiveDetailUrl || null, posterUrl: sourceDetail.posterUrl, remarks: routeRemarks || null,
                 };
-                route = await resolveFallback(work, selectedEpisode, active, { source: sourceRecord, detail: sourceDetail });
+                const preferences = await readPlayerOptions().catch(() => null);
+                if (active() && preferences?.autoFallback !== false) {
+                    route = await resolveFallback(work, selectedEpisode, active, { source: sourceRecord, detail: sourceDetail });
+                }
                 if (route) {
                     playback = route.playback;
                 } else {
@@ -557,14 +537,13 @@ export default function DetailScreen() {
         <View style={styles.container}>
             <StatusBar barStyle="light-content" />
 
-            <Image source={{ uri: bgImageUri }} style={styles.fullScreenBg} blurRadius={80} />
+            <ArtworkImage primary={backdropUrl} fallback={fallbackBackdrop} style={styles.fullScreenBg} blurRadius={80} />
             <View style={styles.backgroundOverlay} />
 
-            <View style={styles.topNav}>
-                <TouchableOpacity style={styles.navIconBtn} onPress={() => router.back()}>
-                    <Ionicons name="chevron-back" size={24} color="#fff" />
-                </TouchableOpacity>
-                <View style={{ flex: 1 }} />
+            <View style={[styles.topNav, { top: insets.top + 8, left: insets.left + 16 }]}>
+                <GlassButton overMedia accessibilityLabel="返回" onPress={() => router.canGoBack() ? router.back() : router.replace('/(tabs)')}>
+                    <Ionicons name="chevron-back" size={22} color="#fff" />
+                </GlassButton>
             </View>
 
             <Animated.ScrollView
@@ -577,21 +556,17 @@ export default function DetailScreen() {
                     { useNativeDriver: true }
                 )}
             >
-                <View style={styles.headerSection}>
-                    <Animated.Image
-                        source={{ uri: bgImageUri }}
-                        style={[
-                            styles.bgImage,
-                            { transform: [{ translateY: imageTranslateY }] }
-                        ]}
-                        resizeMode="cover"
-                    />
+                <View style={[styles.headerSection, { minHeight: heroHeight, paddingTop: insets.top + 56 }]}>
+                    <Animated.View style={[styles.bgImage, { transform: [{ translateY: imageTranslateY }] }]}>
+                        <ArtworkImage primary={backdropUrl} fallback={fallbackBackdrop} style={StyleSheet.absoluteFill} />
+                    </Animated.View>
 
-                    <View style={styles.gradientOverlay} />
+                    <LinearGradient colors={['transparent', 'transparent', '#000C']} locations={[0, 0.27, 1]}
+                        style={StyleSheet.absoluteFill} pointerEvents="none" />
                     <Animated.View style={[styles.darkMask, { opacity: overlayOpacity }]} pointerEvents="none" />
 
                     <View style={styles.headerInfo}>
-                        <Text style={styles.mainTitle} numberOfLines={1} adjustsFontSizeToFit>
+                        <Text style={styles.mainTitle} accessibilityRole="header" numberOfLines={2}>
                             {displayMovie.title}
                         </Text>
 
@@ -604,7 +579,7 @@ export default function DetailScreen() {
                         <View style={styles.sourceTag}>
                             <Text style={styles.sourceTagText}>
                                 {sourceDetail
-                                    ? `${sourceRecord?.name || sourceDetail.sourceKey}${metadata?.vote_average ? ` · TMDB ${rating}` : ''}`
+                                    ? `${sourceRecord?.name || sourceDetail.sourceKey}${metadata ? ` · TMDB${metadata.vote_average ? ` ${rating}` : ''}` : ''}`
                                     : `TMDB · ${rating}`}
                             </Text>
                         </View>
@@ -629,7 +604,7 @@ export default function DetailScreen() {
                         <Text style={styles.playBtnText}>
                             {playbackLoading
                                 ? '正在获取播放地址...'
-                                : usesWebPlaylist
+                                : officialWatchUrl ? '在官网观看' : usesWebPlaylist
                                     ? '暂无应用内线路'
                                     : `播放 · 第${String(activeEpisode).padStart(2, '0')}集`}
                         </Text>
@@ -691,8 +666,12 @@ export default function DetailScreen() {
                                             activeLine === index && styles.lineBtnActive
                                         ]}
                                         onPress={() => {
+                                            const current = currentSourceLine?.episodes[activeEpisode - 1];
+                                            const target = current ? sourceLines[index]?.episodes.findIndex(
+                                                episode => sameEpisode(current.name, episode.name, defaultSeason),
+                                            ) ?? -1 : -1;
                                             setActiveLine(index);
-                                            setActiveEpisode(1);
+                                            setActiveEpisode(target >= 0 ? target + 1 : 1);
                                         }}
                                     >
                                         <Text style={[
@@ -706,9 +685,10 @@ export default function DetailScreen() {
                             </ScrollView>
 
                             <View style={styles.episodeControls}>
-                                <TouchableOpacity style={styles.seasonSelector}>
-                                    <Text style={styles.seasonText}>第 1 季</Text>
-                                    <Ionicons name="chevron-down" size={16} color="#fff" style={{ marginLeft: 4 }} />
+                                <TouchableOpacity style={styles.seasonSelector} disabled={seasons.length < 2}
+                                    onPress={() => setEpisodeSheet(true)}>
+                                    <Text style={styles.seasonText}>{season === 0 ? '特别篇' : `第 ${season} 季`}</Text>
+                                    {seasons.length > 1 && <Ionicons name="chevron-down" size={16} color="#fff" style={{ marginLeft: 4 }} />}
                                 </TouchableOpacity>
 
                                 <View style={styles.controlBtns}>
@@ -716,9 +696,9 @@ export default function DetailScreen() {
                                         <Ionicons name={reverseEpisodes ? 'arrow-down' : 'arrow-up'} size={14} color="#fff" />
                                         <Text style={styles.controlBtnText}>{reverseEpisodes ? '倒序' : '正序'}</Text>
                                     </TouchableOpacity>
-                                    <TouchableOpacity style={styles.controlBtn}>
+                                    <TouchableOpacity style={styles.controlBtn} disabled={!seasonEntries.length} onPress={() => setEpisodeSheet(true)}>
                                         <Ionicons name="grid" size={14} color="#fff" />
-                                        <Text style={styles.controlBtnText}>全部剧集 ({episodes.length})</Text>
+                                        <Text style={styles.controlBtnText}>全部剧集 ({currentSourceLine?.episodes.length ?? 0})</Text>
                                     </TouchableOpacity>
                                 </View>
                             </View>
@@ -742,7 +722,7 @@ export default function DetailScreen() {
                                             styles.epNumText,
                                             activeEpisode === ep.id && styles.epNumTextActive
                                         ]}>
-                                            {ep.id}
+                                            {ep.label}
                                         </Text>
                                     </TouchableOpacity>
                                 ))}
@@ -768,20 +748,21 @@ export default function DetailScreen() {
                                                 styles.previewImgContainer,
                                                 isActive && styles.previewImgContainerActive
                                             ]}>
-                                                <Image source={{ uri: ep.img }} style={styles.previewImg} />
+                                                <ArtworkImage primary={ep.img} fallback={fallbackBackdrop} style={styles.previewImg} />
                                                 <View style={styles.previewGradient} />
                                                 <View style={styles.epBadge}>
                                                     <Ionicons name="play" size={10} color="#fff" />
                                                     <Text style={styles.epBadgeText}>
-                                                        E{ep.id.toString().padStart(2, '0')}
+                                                        {ep.label}
                                                     </Text>
                                                 </View>
                                                 <Text style={styles.watermark}>优享(日间用)</Text>
                                             </View>
                                             <Text style={styles.previewDesc}>
-                                                {releaseYear} · 第{ep.id}集
+                                                {releaseYear} · {season === 0 ? '特别篇' : `第 ${season} 季`}
                                             </Text>
                                             <Text style={styles.previewTitle}>{ep.title}</Text>
+                                            {ep.overview ? <Text numberOfLines={2} style={styles.previewDesc}>{ep.overview}</Text> : null}
                                         </TouchableOpacity>
                                     );
                                 })}
@@ -792,6 +773,19 @@ export default function DetailScreen() {
                     <View style={{ height: 80 }} />
                 </View>
             </Animated.ScrollView>
+            {episodeSheet && <FormSheet title="选季与剧集" onClose={() => setEpisodeSheet(false)}>
+                {seasons.length > 1 && <ScrollView horizontal style={styles.seasonTabs}
+                    contentContainerStyle={{ paddingHorizontal: 16, gap: 8 }}>
+                    {seasons.map(value => <GlassButton key={value} accessibilityState={{ selected: value === season }}
+                        onPress={() => setActiveEpisode((groups.get(value)?.[0]?.index ?? 0) + 1)}>
+                        <Text style={[styles.seasonTab, value === season && styles.seasonTabSelected]}>
+                            {value === 0 ? '特别篇' : `第 ${value} 季`}
+                        </Text>
+                    </GlassButton>)}
+                </ScrollView>}
+                <EpisodeGrid key={season} entries={reverseEpisodes ? [...seasonEntries].reverse() : seasonEntries}
+                    current={activeEpisode - 1} onSelect={index => { setActiveEpisode(index + 1); setEpisodeSheet(false); }} />
+            </FormSheet>}
         </View>
     );
 }
@@ -802,11 +796,9 @@ const styles = StyleSheet.create({
     fullScreenBg: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, width: '100%', height: '100%', opacity: 0.9 },
     backgroundOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.75)' },
 
-    topNav: { position: 'absolute', top: Platform.OS === 'ios' ? 60 : 40, left: 20, right: 20, flexDirection: 'row', alignItems: 'center', zIndex: 100 },
-    navIconBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center' },
+    topNav: { position: 'absolute', zIndex: 100 },
 
     headerSection: {
-        height: HEADER_HEIGHT,
         position: 'relative',
         justifyContent: 'flex-end',
         // 保留 overflow hidden，因为取消了放大，上滑视差时不需要图片溢出
@@ -818,11 +810,10 @@ const styles = StyleSheet.create({
         position: 'absolute',
         top: 0,
         left: 0,
-        width: width,
-        height: HEADER_HEIGHT,
+        right: 0,
+        bottom: 0,
     },
 
-    gradientOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.1)' },
     darkMask: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#000' },
 
     headerInfo: { paddingHorizontal: 20, paddingBottom: 25, alignItems: 'center' },
@@ -850,6 +841,9 @@ const styles = StyleSheet.create({
     lineBtnTextActive: { color: '#000', fontWeight: 'bold' },
     episodeControls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, marginBottom: 15 },
     seasonSelector: { flexDirection: 'row', alignItems: 'center' },
+    seasonTabs: { flexGrow: 0, marginBottom: 10 },
+    seasonTab: { color: '#666', paddingHorizontal: 10, fontWeight: '600' },
+    seasonTabSelected: { color: '#1769D1' },
     seasonText: { color: '#fff', fontSize: 18, fontWeight: 'bold' },
     controlBtns: { flexDirection: 'row', gap: 8 },
     controlBtn: { flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(255,255,255,0.15)', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, gap: 4 },

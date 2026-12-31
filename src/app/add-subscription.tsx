@@ -5,7 +5,6 @@ import {
     StyleSheet,
     TextInput,
     TouchableOpacity,
-    StatusBar,
     KeyboardAvoidingView,
     FlatList,
     Platform,
@@ -13,7 +12,8 @@ import {
     Alert,
     Switch,
 } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { ui } from '@/constants/interface';
 import { addLocalScriptSubscription, addLocalSubscription, addSubscription, importDepotEntries,
     SubscriptionImportCancelled, type SubscriptionImportReview } from '../services/subscriptions';
 import { checkSubscriptionBeforeImport } from '../services/subscription-preflight';
@@ -160,8 +160,8 @@ function SubscriptionForm({ request }: { request: ReturnType<typeof readSubscrip
                 Alert.alert('批量导入', summary.join('\n'), [{ text: '确定', onPress: () => { if (!next.length) close(); } }]);
                 return;
             }
-            const pasted = /^\s*(?:\{|\[|\/\/)/.test(url)
-                ? { name: (name.trim() || '粘贴配置') + '.json', bytes: new TextEncoder().encode(url) }
+            const pasted = /^(?:\s*(?:\{|\[|\/\/|#EXTM3U|<\?xml|<rss|<feed)|[^\r\n,]+,\s*(?:#genre#|https?:\/\/))/i.test(url)
+                ? { name: (name.trim() || '粘贴配置'), bytes: new TextEncoder().encode(url) }
                 : null;
             const config = file ?? pasted;
             if (!script && !config) {
@@ -218,31 +218,18 @@ function SubscriptionForm({ request }: { request: ReturnType<typeof readSubscrip
             style={styles.container}
             behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
-            <StatusBar barStyle="dark-content" />
-
-            {/* 顶部导航栏 */}
-            <View style={styles.header}>
-                <TouchableOpacity
-                    style={styles.headerBtn}
-                    onPress={handleCancel}
-                    activeOpacity={0.7}
-                >
-                    <Text style={styles.headerBtnText}>{review ? '跳过' : choices.length ? '返回' : '取消'}</Text>
-                </TouchableOpacity>
-
-                <Text style={styles.headerTitle}>{review ? '片源预检' : choices.length ? '选择订阅' : '添加订阅'}</Text>
-
-                <TouchableOpacity
-                    style={[styles.headerBtn, !isAddEnabled && styles.headerBtnDisabled]}
-                    onPress={handleAdd}
-                    disabled={!isAddEnabled}
-                    activeOpacity={0.7}
-                >
-                    <Text style={[styles.headerBtnText, !isAddEnabled && styles.headerBtnTextDisabled]}>
-                        {review ? checked < review.sites.length ? '直接导入' : '确认导入' : choices.length ? saving ? `${processed}/${selected.size}` : `导入 ${selected.size}` : '添加'}
-                    </Text>
-                </TouchableOpacity>
-            </View>
+            <Stack.Screen options={{ title: review ? '片源预检' : choices.length ? '选择订阅' : '添加订阅',
+                headerBackVisible: false, gestureEnabled: !saving && !review && choices.length === 0 }} />
+            <Stack.Toolbar placement="left">
+                <Stack.Toolbar.Button onPress={handleCancel}>
+                    {review ? '跳过' : choices.length ? '返回' : '取消'}
+                </Stack.Toolbar.Button>
+            </Stack.Toolbar>
+            <Stack.Toolbar placement="right">
+                <Stack.Toolbar.Button variant="prominent" onPress={handleAdd} disabled={!isAddEnabled}>
+                    {review ? checked < review.sites.length ? '直接导入' : '确认导入' : choices.length ? saving ? `${processed}/${selected.size}` : `导入 ${selected.size}` : '添加'}
+                </Stack.Toolbar.Button>
+            </Stack.Toolbar>
 
             {review ? (
                 <FlatList
@@ -305,8 +292,9 @@ function SubscriptionForm({ request }: { request: ReturnType<typeof readSubscrip
                 <View style={styles.inputCard}>
                     <TextInput
                         style={styles.sourceInput}
-                        placeholder="订阅、多仓、脚本地址或 JSON 内容"
-                        placeholderTextColor="#B0B0B0"
+                        accessibilityLabel="订阅地址或配置内容"
+                        placeholder="订阅、点播接口、脚本或播放列表"
+                        placeholderTextColor={ui.secondary}
                         value={url}
                         onChangeText={value => {
                             setUrl(value);
@@ -324,7 +312,7 @@ function SubscriptionForm({ request }: { request: ReturnType<typeof readSubscrip
                     <TextInput
                         style={styles.input}
                         placeholder="名称（可选）"
-                        placeholderTextColor="#B0B0B0"
+                        placeholderTextColor={ui.secondary}
                         value={name}
                         onChangeText={setName}
                     />
@@ -332,7 +320,7 @@ function SubscriptionForm({ request }: { request: ReturnType<typeof readSubscrip
 
                 <TouchableOpacity style={styles.fileButton} onLongPress={canTestJvm ? () => { setFile(jvmSampleFile()); setName('JVM 选集试播'); setScript(null); setUrl(''); } : undefined}
                     onPress={() => void handleChooseFile('config')} disabled={pickingFile || saving}>
-                    <Text style={styles.headerBtnText}>{file ? file.name : '选择本地 JSON 配置文件'}</Text>
+                    <Text style={styles.headerBtnText}>{file ? file.name : '选择本地订阅文件'}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity style={styles.fileButton} onPress={() => void handleChooseFile('script')} disabled={pickingFile || saving}>
                     <Text style={styles.headerBtnText}>{script ? script.name : '选择本地 JS / Python 脚本'}</Text>
@@ -349,7 +337,7 @@ function SubscriptionForm({ request }: { request: ReturnType<typeof readSubscrip
                 </View>
 
                 <Text style={styles.hintText}>
-                    一行一个地址可批量添加，也可以从多仓选择订阅。
+                    支持 TVBox、多仓、JSON/XML 点播、JS/Python、M3U/TXT、视频 RSS/Atom 和 Telegram 公开频道。每行一个地址可批量添加。
                 </Text>
 
                 <Text style={styles.hintTextSmall}>
@@ -363,23 +351,18 @@ function SubscriptionForm({ request }: { request: ReturnType<typeof readSubscrip
 
 const styles = StyleSheet.create({
     depotList: { paddingHorizontal: 20, paddingBottom: 48 },
-    depotRow: { flexDirection: 'row', alignItems: 'center', padding: 15, backgroundColor: '#fff', marginTop: 6, borderRadius: 14 },
-    host: { color: '#686873', fontSize: 12, marginTop: 5 },
-    check: { color: '#1265C4', fontSize: 22, paddingLeft: 14 },
-    container: { flex: 1, backgroundColor: '#F2F2F6' },
-    header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: Platform.OS === 'ios' ? 60 : 40, paddingHorizontal: 20, paddingBottom: 20 },
-    headerTitle: { fontSize: 18, fontWeight: '600', color: '#000' },
-    headerBtn: { paddingVertical: 8, paddingHorizontal: 16, borderRadius: 20, backgroundColor: '#FFF', borderWidth: 1, borderColor: '#E5E5EA', minWidth: 64, alignItems: 'center' },
-    headerBtnDisabled: { backgroundColor: 'transparent', borderColor: '#D1D1D6' },
-    headerBtnText: { fontSize: 16, color: '#000', fontWeight: '500' },
-    headerBtnTextDisabled: { color: '#C7C7CC' },
+    depotRow: { flexDirection: 'row', alignItems: 'center', padding: 15, backgroundColor: ui.surface, marginTop: 6, borderRadius: 14 },
+    host: { color: ui.secondary, fontSize: 12, marginTop: 5 },
+    check: { color: ui.accent, fontSize: 22, paddingLeft: 14 },
+    container: { flex: 1, backgroundColor: ui.page },
+    headerBtnText: { fontSize: 16, color: ui.text, fontWeight: '500' },
     scrollContent: { paddingHorizontal: 20, paddingTop: 10 },
-    inputCard: { backgroundColor: '#FFF', borderRadius: 16, paddingHorizontal: 16, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.05, shadowRadius: 10, elevation: 2 },
-    input: { height: 56, fontSize: 16, color: '#333' },
-    sourceInput: { minHeight: 56, maxHeight: 160, paddingVertical: 16, fontSize: 16, color: '#333', textAlignVertical: 'top' },
-    divider: { height: 1, backgroundColor: '#F0F0F0' },
+    inputCard: { backgroundColor: ui.surface, borderRadius: 16, paddingHorizontal: 16, shadowColor: ui.text, shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.05, shadowRadius: 10, elevation: 2 },
+    input: { height: 56, fontSize: 16, color: ui.text },
+    sourceInput: { minHeight: 56, maxHeight: 160, paddingVertical: 16, fontSize: 16, color: ui.text, textAlignVertical: 'top' },
+    divider: { height: 1, backgroundColor: ui.separator },
     fileButton: { minHeight: 44, paddingHorizontal: 12, justifyContent: 'center', marginTop: 8 },
     switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44, paddingHorizontal: 12 },
-    hintText: { fontSize: 13, color: '#8E8E93', marginTop: 12, marginBottom: 25, lineHeight: 18, paddingHorizontal: 4 },
-    hintTextSmall: { fontSize: 13, color: '#8E8E93', marginTop: 12, lineHeight: 18, paddingHorizontal: 4 },
+    hintText: { fontSize: 13, color: ui.secondary, marginTop: 12, marginBottom: 25, lineHeight: 18, paddingHorizontal: 4 },
+    hintTextSmall: { fontSize: 13, color: ui.secondary, marginTop: 12, lineHeight: 18, paddingHorizontal: 4 },
 });

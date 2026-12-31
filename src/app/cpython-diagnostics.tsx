@@ -1,3 +1,4 @@
+import { ui } from '@/constants/interface';
 import { useState } from 'react';
 import {
     ActivityIndicator,
@@ -469,7 +470,6 @@ export default function CPythonDiagnosticsScreen() {
 
     return (
         <View style={styles.container}>
-            <Text style={styles.title}>CPython Runtime Diagnostics</Text>
             <Text style={styles.description}>
                 全面验证内嵌 CPython 3.15.2，包括运行环境、Session 隔离、代码执行、数据类型、
                 Unicode、标准输出与错误输出、异常恢复、排队调用及资源清理。不修改业务数据。
@@ -485,7 +485,7 @@ export default function CPythonDiagnosticsScreen() {
                 ]}
             >
                 {running ? (
-                    <ActivityIndicator color="#FFFFFF" />
+                    <ActivityIndicator color={ui.text} />
                 ) : (
                     <Text style={styles.primaryButtonText}>运行 CPython 测试</Text>
                 )}
@@ -537,18 +537,12 @@ export default function CPythonDiagnosticsScreen() {
 const styles = StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: '#090B10',
-        paddingTop: 64,
+        backgroundColor: ui.page,
+        paddingTop: 12,
         paddingHorizontal: 20,
     },
-    title: {
-        color: '#FFFFFF',
-        fontSize: 21,
-        fontWeight: '700',
-        marginBottom: 10,
-    },
     description: {
-        color: '#AAAAAA',
+        color: ui.secondary,
         fontSize: 14,
         lineHeight: 21,
         marginBottom: 22,
@@ -556,7 +550,7 @@ const styles = StyleSheet.create({
     primaryButton: {
         minHeight: 48,
         borderRadius: 10,
-        backgroundColor: '#2867D8',
+        backgroundColor: ui.accentFill,
         alignItems: 'center',
         justifyContent: 'center',
         paddingHorizontal: 16,
@@ -576,19 +570,19 @@ const styles = StyleSheet.create({
         marginBottom: 12,
     },
     summaryText: {
-        color: '#DDDDDD',
+        color: ui.text,
         fontSize: 13,
     },
     passedText: {
-        color: '#7EE0A0',
+        color: ui.success,
         fontSize: 13,
     },
     failedText: {
-        color: '#FF7777',
+        color: ui.danger,
         fontSize: 13,
     },
     path: {
-        color: '#999999',
+        color: ui.secondary,
         fontSize: 11,
         marginBottom: 12,
     },
@@ -599,13 +593,13 @@ const styles = StyleSheet.create({
         paddingBottom: 32,
     },
     emptyText: {
-        color: '#999999',
+        color: ui.secondary,
         fontSize: 13,
         paddingVertical: 24,
         textAlign: 'center',
     },
     resultCard: {
-        backgroundColor: '#171B24',
+        backgroundColor: ui.surface,
         borderRadius: 10,
         padding: 14,
         marginBottom: 10,
@@ -616,19 +610,19 @@ const styles = StyleSheet.create({
         gap: 12,
     },
     resultName: {
-        color: '#FFFFFF',
+        color: ui.text,
         fontSize: 14,
         fontWeight: '600',
         flex: 1,
     },
     resultMessage: {
-        color: '#BBBBBB',
+        color: ui.secondary,
         fontSize: 12,
         lineHeight: 18,
         marginTop: 8,
     },
     completionText: {
-        color: '#DDDDDD',
+        color: ui.text,
         fontSize: 13,
         paddingVertical: 16,
     },

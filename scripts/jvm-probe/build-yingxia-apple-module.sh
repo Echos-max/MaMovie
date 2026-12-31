@@ -12,8 +12,8 @@ project_dir=$(cd "$(dirname "$0")/../.." && pwd)
 target=${1:-ios}
 module_dir=${2:-$project_dir/modules/marco-jvm}
 case "$target" in
-  ios) platform=iphoneos ;;
-  ios-simulator) platform=iphonesimulator ;;
+  ios) platform=iphoneos; triple=arm64-apple-ios17.0 ;;
+  ios-simulator) platform=iphonesimulator; triple=arm64-apple-ios17.0-simulator ;;
   *) echo "Usage: $0 [ios|ios-simulator] [module-output]" >&2; exit 2 ;;
 esac
 
@@ -73,6 +73,7 @@ if needle not in source:
     raise SystemExit('AppleBootstrap dispatch changed upstream; review the bridge patch.')
 file.write_text(source.replace(needle, replacement, 1), encoding='utf-8')
 PY
+git -C "$reference_dir" apply "$project_dir/scripts/jvm-probe/yingxia-standard-plugins.patch"
 
 (
   cd "$reference_dir"
@@ -89,7 +90,11 @@ rm -f "$stage/ios/MarcoJVMCheck.c" "$stage/ios/MarcoJVMSession.c" \
 
 vendor="$stage/ios/vendor"
 mkdir -p "$vendor/include" "$vendor/MarcoJVMHome.bundle"
-cp "$runtime/lib/libTVAppleRuntime.a" "$vendor/libMarcoJVM.a"
+sdk=$(xcrun --sdk "$platform" --show-sdk-path)
+xcrun --sdk "$platform" clang -target "$triple" -isysroot "$sdk" -fobjc-arc -I "$runtime/include" \
+  -c "$reference_dir/Runtime/AppleRuntime/Native/AppleRuntime.m" -o "$runtime/AppleRuntime.o"
+xcrun --sdk "$platform" libtool -static -o "$vendor/libMarcoJVM.a" \
+  "$runtime/lib/libTVAppleRuntime.a" "$runtime/AppleRuntime.o"
 cp "$runtime/include/jni.h" "$runtime/include/jni_md.h" "$vendor/include/"
 cp -R "$runtime/Resources/." "$vendor/MarcoJVMHome.bundle/"
 cp "$reference_dir/LICENSE" "$vendor/Yingxia-LICENSE.txt"

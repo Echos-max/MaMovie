@@ -382,7 +382,7 @@ export async function listMovieSources(
        FROM movie_sources
        INNER JOIN subscriptions ON subscriptions.id = movie_sources.subscription_id
        WHERE movie_sources.subscription_id = ?
-       ORDER BY movie_sources.sort_order ASC`,
+       ORDER BY movie_sources.pinned DESC, movie_sources.sort_order ASC`,
       subscriptionId,
     );
   }
@@ -395,7 +395,7 @@ export async function listMovieSources(
             subscriptions.parse_services_json AS subscription_parse_services_json
      FROM movie_sources
      INNER JOIN subscriptions ON subscriptions.id = movie_sources.subscription_id
-     ORDER BY subscriptions.sort_order ASC, movie_sources.subscription_id ASC, movie_sources.sort_order ASC`,
+     ORDER BY movie_sources.pinned DESC, subscriptions.sort_order ASC, movie_sources.subscription_id ASC, movie_sources.sort_order ASC`,
   );
 }
 
@@ -761,6 +761,16 @@ export async function setMovieSourceEnabled(id: number, enabled: boolean): Promi
   const db = await getDatabase();
   const result = await db.runAsync('UPDATE movie_sources SET enabled = ? WHERE id = ?', enabled ? 1 : 0, id);
   if (!result.changes) throw new Error('没有找到对应的影视源。');
+}
+
+export async function setMovieSourceOrganization(id: number, group: string, pinned: boolean, search: boolean) {
+  const custom_group = group.trim().slice(0, 60) || null;
+  const values = { custom_group, pinned: pinned ? 1 : 0, search_enabled: search ? 1 : 0 };
+  const db = await getDatabase();
+  const result = await db.runAsync('UPDATE movie_sources SET custom_group = ?, pinned = ?, search_enabled = ? WHERE id = ?',
+    values.custom_group, values.pinned, values.search_enabled, id);
+  if (!result.changes) throw new Error('没有找到对应的影视源。');
+  return values;
 }
 
 export async function setMovieSourceName(id: number, value: string): Promise<void> {

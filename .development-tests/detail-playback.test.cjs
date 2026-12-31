@@ -8,7 +8,8 @@ const {macCmsHtmlPort}=require('../src/services/source-adapters/maccms-html-port
 const resolver=require('../src/services/source-adapters/vod-playback-resolver.ts');
 const source={id:27,name:'独播┃秒播',api:'csp_WexAiDuBoKuGuard',site_key:'Duboku',ext_json:null};
 const port=macCmsHtmlPort(source);
-let slots=[],effects=[],cursor=0,routes=[],warnings=[],web=false,interaction;
+let slots=[],effects=[],cursor=0,routes=[],warnings=[],web=false,interaction,official=false;
+const openedUrls=[];
 const react={
   useRef:value=>slots[cursor++]??={current:value},
   useState:value=>{
@@ -31,16 +32,26 @@ const mocks={
   react,'react/jsx-runtime':{jsx:el,jsxs:el},
   'react-native':{StyleSheet:{create:o=>Object.fromEntries(Object.keys(o).map(k=>[k,k]))},
     Animated:{Value:class{interpolate(){return 0}},event:()=>{}},TouchableOpacity:'Press',
-    Dimensions:{get:()=>({width:390,height:844})},Platform:{OS:'ios'},Alert:{alert:(...args)=>warnings.push(args)}},
+    useWindowDimensions:()=>({width:390,height:844}),Alert:{alert:(...args)=>warnings.push(args)}},
   'expo-router':{useRouter:()=>({push:r=>routes.push(r)}),useLocalSearchParams:()=>({sourceId:'27',movieId:'90',title:'长剧'})},
-  '@expo/vector-icons':{},'@/components/app-tabs':{},'@/services/tmdb':{getPosterUrl:()=>null},
+  '@expo/vector-icons':{},'@/services/tmdb':{getPosterUrl:()=>null,tmdbImageUrl:()=>null,vodBackdropUrl:()=>null,matchEpisodeInfo:()=>undefined},
+  'react-native-safe-area-context':{useSafeAreaInsets:()=>({top:0,left:0})},
+  'expo-linear-gradient':{LinearGradient:'LinearGradient'},
+  'expo-web-browser':{openBrowserAsync:async url=>openedUrls.push(url)},
+  '@/components/liquid-glass':{GlassButton:'GlassButton'},
+  '@/components/episode-grid':{EpisodeGrid:'EpisodeGrid'},
+  '@/components/form-sheet':{FormSheet:'FormSheet'},
+  '@/components/movie-artwork':{ArtworkImage:'ArtworkImage'},
+  '@/hooks/use-vod-metadata':{useVodMetadata:()=>({episodeInfo:[]})},
+  '@/services/movie-identity':require('../src/services/movie-identity.ts'),
   '@/services/source-library':{listMovieSourceRuntimeInfo:async()=>[{source}]},
-  '@/services/database':{readWatchProgress:async()=>null},
+  '@/services/database':{readWatchProgress:async()=>null,readPlayerOptions:async()=>({autoFallback:true})},
   '@/services/episode-navigation':require('../src/services/episode-navigation.ts'),
   '@/services/playback-session':require('../src/services/playback-session.ts'),
   '@/services/playback-routing':{resolveFallback:async()=>undefined},
   '@/services/source-adapters/vod-playback-resolver':resolver,
-  '@/services/source-adapter-runtime':{getSourceMovieDetail:port.getDetail,
+  '@/services/source-adapter-runtime':{getSourceMovieDetail:(s,item)=>official
+    ? {...item,episodes:[],officialWatchUrl:'https://cn.babybus.com/product/video'} : port.getDetail(s,item),
     getSourcePlayback:async(s,ep)=>{
       if(interaction)throw interaction;
       return web?{kind:'web-page',url:page}:port.getPlayback(s,ep);
@@ -96,6 +107,15 @@ async function run(){
   warnings.at(-1)[2][1].onPress();
   await opened;
   assert.equal(attempts,1);
+  assert.equal(routes.length,2);
+  official=true;
+  slots=[];
+  effects=[];
+  render();
+  effects.splice(0).forEach(fn=>fn());
+  await new Promise(resolve=>setImmediate(resolve));
+  await play();
+  assert.deepEqual(openedUrls,['https://cn.babybus.com/product/video']);
   assert.equal(routes.length,2);
   assert.equal(playbackForRoute(routes[1].params.playbackId).url,url);
   const cancelled=play();

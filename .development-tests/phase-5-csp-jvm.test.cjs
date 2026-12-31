@@ -167,6 +167,15 @@ async function main() {
   assert.equal(invoked,0);
   assert.equal(pluginState(source).origin,'device');
   assert.equal(pluginState({...source,id:2}).origin,'device');
+  pins.clear();
+  inspectCount=0;
+  const missing = {...source,id:3,api:'csp_MissingFixture'};
+  const mixed = await prepareCspPlugins([missing,source,{...source,id:2}]);
+  assert.equal(inspectCount,1);
+  assert.equal(mixed.enabled,2);
+  assert.deepEqual(mixed.failed.map(failure=>failure.sourceId),[3]);
+  assert.equal(pluginState(source).origin,'device');
+  assert.equal(pluginState(missing),undefined);
   console.log('Bundled JVM CSP routing and CatVod response mapping passed.');
 }
 

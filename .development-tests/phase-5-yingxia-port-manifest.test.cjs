@@ -19,7 +19,8 @@ require.extensions['.ts'] = (module, filename) => {
 
 const { parseTvBoxConfig } = require(path.join(root, 'src/services/subscription-parser.ts'));
 const { resolveYingxiaPortScriptUrl } = require(path.join(root, 'src/services/source-adapters/yingxia-port-manifest.ts'));
-const { cspAdapter } = require(path.join(root, 'src/services/source-adapters/csp-adapter.ts'));
+const { cspAdapter, setCspScriptRuntimeProbe } = require(path.join(root, 'src/services/source-adapters/csp-adapter.ts'));
+const { setCspJvmModuleLoader } = require(path.join(root, 'src/services/source-adapters/csp-jvm-port.ts'));
 
 function source(overrides = {}) {
   return {
@@ -96,6 +97,12 @@ async function main() {
   assert.equal(capabilities.catalog.status, 'supported');
   assert.match(capabilities.catalog.reason, /需运行验证/);
   assert.equal(cspAdapter.getCapabilities(source({ subscription_yingxia_ports_json: '{}' })).catalog.status, 'pending');
+  setCspScriptRuntimeProbe(() => false);
+  setCspJvmModuleLoader(() => ({
+    supportsBundledPlugin: name => name === 'com.github.catvod.spider.Jianpian',
+    invokeBundledPlugin: async () => '{}',
+  }));
+  assert.equal(cspAdapter.getCapabilities(source()).catalog.status, 'supported');
 
   console.log('Yingxia 移植声明解析与地址映射测试通过。');
 }

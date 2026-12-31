@@ -6,6 +6,7 @@ import com.github.catvod.crawler.Spider;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -56,6 +57,11 @@ public final class CatalogFixture extends Spider {
     }
 
     public String homeVideoContent() throws IOException { return tag() + ":recommendations"; }
+
+    @Override
+    public String categoryContent(String id, String page, boolean filters, HashMap<String, String> values) throws IOException {
+        return categoryContent(id, page, filters, (Map<String, String>) values);
+    }
 
     public String categoryContent(String id, String page, boolean filters, Map<String, String> values) throws IOException {
         String extension = tag();

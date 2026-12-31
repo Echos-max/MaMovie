@@ -15,10 +15,11 @@ export function TrackPanel({ kind, title, episode, options, update, media, track
   editLayer: (patch: Partial<TextLayer>) => void; close: () => void;
 }) {
   const subtitle = kind === 'subtitle';
-  const name = subtitle ? layer.subtitleName : layer.danmakuName;
-  const enabled = subtitle ? layer.subtitleVisible : options.danmakuEnabled;
-  const offset = subtitle ? layer.subtitleDelay : layer.danmakuDelay;
-  const label = subtitle ? '字幕' : '弹幕';
+  const [secondary, setSecondary] = useState(false);
+  const name = subtitle ? (secondary ? layer.secondarySubtitleName : layer.subtitleName) : layer.danmakuName;
+  const enabled = subtitle ? (secondary ? layer.secondarySubtitleVisible : layer.subtitleVisible) : options.danmakuEnabled;
+  const offset = subtitle ? (secondary ? layer.secondarySubtitleDelay ?? 0 : layer.subtitleDelay) : layer.danmakuDelay;
+  const label = subtitle ? (secondary ? '副字幕' : '字幕') : '弹幕';
   const [address, setAddress] = useState('');
   const [server, setServer] = useState(subtitle ? options.subtitleServer : options.danmakuServer);
   const [term, setTerm] = useState(title);
@@ -29,14 +30,19 @@ export function TrackPanel({ kind, title, episode, options, update, media, track
   const closed = useRef(false);
   function dismiss() { closed.current = true; close(); }
   function enable(value: boolean) {
-    if (subtitle) {
+    if (secondary) {
+      editLayer({ secondarySubtitleVisible: value });
+    } else if (subtitle) {
       if (value) track('subtitle', -1);
       editLayer({ subtitleVisible: value });
     } else update({ danmakuEnabled: value });
   }
   function attach(text: string, name: string) {
     if (closed.current) return;
-    if (subtitle) {
+    if (secondary) {
+      editLayer({ secondarySubtitle: parseSubtitles(text), secondarySubtitleName: name,
+        secondarySubtitleDelay: 0, secondarySubtitleVisible: true });
+    } else if (subtitle) {
       const cues = parseSubtitles(text);
       editLayer({ subtitle: cues, subtitleName: name, subtitleDelay: 0, subtitleVisible: true });
       track('subtitle', -1);
@@ -62,7 +68,12 @@ export function TrackPanel({ kind, title, episode, options, update, media, track
   }
   function delay(value: number) {
     const seconds = Math.min(300, Math.max(-300, value));
-    editLayer(subtitle ? { subtitleDelay: seconds } : { danmakuDelay: seconds });
+    editLayer(secondary ? { secondarySubtitleDelay: seconds } :
+      subtitle ? { subtitleDelay: seconds } : { danmakuDelay: seconds });
+  }
+  function remove() {
+    editLayer(secondary ? { secondarySubtitle: undefined, secondarySubtitleName: undefined } :
+      subtitle ? { subtitle: undefined, subtitleName: undefined } : { danmaku: undefined, danmakuName: undefined });
   }
   function search() {
     void run(async () => {
@@ -78,7 +89,11 @@ export function TrackPanel({ kind, title, episode, options, update, media, track
   return <PlayerPanel title={subtitle ? '音轨与字幕' : '弹幕'} close={dismiss}>
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={panel.scroll} keyboardShouldPersistTaps="handled">
-        {subtitle && <>
+        {subtitle && <View style={panel.row}>
+          <Chip text="主字幕" active={!secondary} disabled={busy} onPress={() => setSecondary(false)} />
+          <Chip text="副字幕" active={secondary} disabled={busy} onPress={() => setSecondary(true)} />
+        </View>}
+        {subtitle && !secondary && <>
           <Text style={panel.section}>音轨</Text>
           <View style={panel.row}>
             {media?.audio.length ? media.audio.map(entry => <Chip key={entry.id}
@@ -93,14 +108,13 @@ export function TrackPanel({ kind, title, episode, options, update, media, track
               text={entry.name} active={entry.selected} onPress={() => { enable(false); track('subtitle', entry.id); }} />)}
           </View>
         </>}
-        <Text style={panel.section}>{subtitle ? '外挂字幕' : '弹幕文件'}</Text>
+        <Text style={panel.section}>{subtitle ? (secondary ? '外挂副字幕' : '外挂字幕') : '弹幕文件'}</Text>
         <Text style={panel.help}>{name || (subtitle ? '支持 UTF-8 编码的 SRT、VTT、ASS 或 TTML' : '支持 XML 或 JSON 弹幕')}</Text>
         <View style={panel.row}>
           <Chip text="本地文件" onPress={pick} disabled={busy} />
           {name && <>
             <Chip text={enabled ? '显示中' : '已隐藏'} active={enabled} onPress={() => enable(!enabled)} />
-            <Chip text="移除" onPress={() => editLayer(subtitle ? { subtitle: undefined, subtitleName: undefined }
-              : { danmaku: undefined, danmakuName: undefined })} />
+            <Chip text="移除" onPress={remove} />
           </>}
         </View>
         {name && <View style={panel.row}>

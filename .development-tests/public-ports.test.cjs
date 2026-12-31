@@ -7,6 +7,7 @@ require.extensions['.ts'] = (module, filename) => module._compile(
   }}).outputText, filename);
 const {fetchAndParseTvBoxConfig} = require('../src/services/subscription-parser.ts');
 const {cspAdapter} = require('../src/services/source-adapters/csp-adapter.ts');
+const {setCspJvmModuleLoader} = require('../src/services/source-adapters/csp-jvm-port.ts');
 const {cctvDramaUrl,cctvDramaApi,cctvLibraryUrl,cctvLibraryApi} = require('../src/services/cctv-drama-source.ts');
 const config = process.argv[2] ? fs.readFileSync(process.argv[2]) : JSON.stringify({
   sites:[{key:'Douban',api:'csp_NewDouBanGuard',type:3,searchable:0},
@@ -21,6 +22,16 @@ let publicCalls = 0;
 global.fetch = async (input, init) => {
   const url = new URL(input);
   if (url.hostname === 'config.example.test') return new Response(config);
+  if (url.hostname === 'www.qtfm.cn') {
+    if (url.pathname === '/channels/42/') return new Response('<meta name="description" content="公开专辑简介">');
+    assert.match(url.pathname, /^\/categories\/\d+\/0\/1\/$/);
+    return new Response('<a class="link" href="/channels/42">专辑 历史故事</a>');
+  }
+  if (url.hostname === 'cn.babybus.com') {
+    assert.equal(url.pathname, '/product/video');
+    return new Response('<div class="album-list"><div class="album-item"><span class="album-title">测试动画</span>' +
+      '<div class="detail-item"><span class="title">寻找伙伴</span></div></div></div>');
+  }
   if (url.hostname === 'tv.cctv.com') {
     if (url.href === cctvLibraryUrl) {
       return new Response('<ul id="fenlei"><li datalx="">全部</li><li datalx="港澳台">港澳台</li></ul>' +
@@ -238,7 +249,13 @@ async function main() {
     }
   }
   const douban=records.find(site=>site.api==='csp_NewDouBanGuard');
-  const korean={...douban,api:'csp_WexAiHanXiaoQuanGuard',site_key:'WexHanXiaoQuan'};
+  const korean={...douban,api:'csp_WexAiHanXiaoQuanGuard',site_key:'WexHanXiaoQuan',ext_json:'null',
+    raw_json:JSON.stringify({jar:'https://example.test/plugin.jar'})};
+  setCspJvmModuleLoader(() => ({
+    supportsBundledPlugin: name => name === 'com.github.catvod.spider.WexAiHanXiaoQuanGuard',
+    invokeBundledPlugin: async () => { throw new Error('An unconfigured Korean source must not invoke its plugin'); },
+  }));
+  assert.equal(cspAdapter.getCapabilities({...korean,csp_route:'jvm'}).playback.status,'supported');
   const koreanPage=await cspAdapter.getCatalog(korean,{categoryId:'hot'});
   assert.equal(koreanPage.items[0].sourceKey,'WexHanXiaoQuan');
   assert.equal(koreanPage.items[0].posterUrl,'https://hanxiaoquan.com/poster.jpg');
@@ -249,6 +266,19 @@ async function main() {
   assert.deepEqual(koreanDetail.episodes,[]);
   assert.equal(cspAdapter.getCapabilities(korean).playback.status,'unsupported');
   await assert.rejects(cspAdapter.getDetail(korean,{...koreanPage.items[0],id:'../hot'}),/无效/);
+  setCspJvmModuleLoader(() => undefined);
+  const babybus = {...korean,api:'csp_ChildrenAiBaoBaoGuard',site_key:'ChildrenAiBaoBao'};
+  const babybusAlbums = await cspAdapter.getCatalog(babybus,{categoryId:'animation'});
+  assert.equal(babybusAlbums.items[0].title,'测试动画');
+  assert.equal((await cspAdapter.search(babybus,{keyword:'伙伴'})).items[0].id,babybusAlbums.items[0].id);
+  const babybusDetail = await cspAdapter.getDetail(babybus,babybusAlbums.items[0]);
+  assert.equal(babybusDetail.officialWatchUrl,'https://cn.babybus.com/product/video');
+  assert.deepEqual(babybusDetail.episodes,[]);
+  const qingting = {...korean,api:'csp_MusicAiQingTingGuard',site_key:'MusicAiQingTing'};
+  const audio = await cspAdapter.getCatalog(qingting,{categoryId:'531'});
+  assert.equal(audio.items[0].title,'历史故事');
+  assert.equal((await cspAdapter.search(qingting,{keyword:'历史'})).items.length,1);
+  assert.equal((await cspAdapter.getDetail(qingting,audio.items[0])).officialWatchUrl,'https://www.qtfm.cn/channels/42/');
   const result=await cspAdapter.getCatalog(douban,{});
   assert.ok(result.items.length>0);
   assert.equal((await cspAdapter.getDetail(douban,result.items[0])).episodes.length,0);

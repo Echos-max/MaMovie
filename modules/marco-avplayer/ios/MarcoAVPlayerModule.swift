@@ -15,8 +15,12 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
   var preferredEngine = "avplayer"
   var requestedHeaders: [String: String] = [:]
   var resizeMode = "fit"
+  var upscale = false
+  var fullDolbyVision = false
   var volume: Double = 1
   private var mpv: MarcoMPVPlayback?
+  private var aether: MarcoAetherDriving?
+  private var activeEnhancement = ""
   private var appliedEngine = ""
   private var appliedVolume: Double = -1
   private var picture: AVPictureInPictureController?
@@ -46,6 +50,21 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
   private var failureObserver: NSObjectProtocol?
   private var endObserver: NSObjectProtocol?
   private var timeObserverToken: Any?
+  private var pictureBoundary: Any?
+  private var frameGenerator: AVAssetImageGenerator?
+  private var frameCache: [Int: String] = [:]
+  private var audioScan: Task<[String: Int]?, Error>?
+  private struct Continuation {
+    let token: String
+    let address: String
+    let headers: [String: String]
+    let start: Double
+  }
+  private var backgroundQueue: [Continuation] = []
+  private var backgroundToken: String?
+  private var backgroundCompleted: [[String: Any]] = []
+  private var backgroundStart: Double?
+  private var backgroundOutro: Double = 0
 
   override public class var layerClass: AnyClass {
     AVPlayerLayer.self
@@ -62,6 +81,7 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
 
   deinit {
     mpv?.invalidate()
+    if let aether { Task { @MainActor in aether.stop() } }
     removeCurrentItemObservers()
 
     if let token = timeObserverToken {
@@ -72,12 +92,20 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
     player.replaceCurrentItem(with: nil)
   }
 
-  private func removeCurrentItemObservers() {
-    pictureObservation?.invalidate()
-    pictureObservation = nil
-    picture?.delegate = nil
-    picture?.stopPictureInPicture()
-    picture = nil
+  private func removeCurrentItemObservers(keepPicture: Bool = false) {
+    if let pictureBoundary { player.removeTimeObserver(pictureBoundary); self.pictureBoundary = nil }
+    audioScan?.cancel()
+    audioScan = nil
+    frameGenerator?.cancelAllCGImageGeneration()
+    frameGenerator = nil
+    frameCache.removeAll()
+    if !keepPicture {
+      pictureObservation?.invalidate()
+      pictureObservation = nil
+      picture?.delegate = nil
+      picture?.stopPictureInPicture()
+      picture = nil
+    }
     sizeObservation?.invalidate()
     sizeObservation = nil
     infoTask?.cancel()
@@ -111,7 +139,59 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
     }
   }
 
+  @MainActor
+  func detectRepeatedAudio(_ nextAddress: String, headers: [String: String]) async throws -> [String: Int]? {
+    guard let currentSource, let current = URL(string: currentSource),
+          let next = URL(string: nextAddress), next != current else { return nil }
+    for url in [current, next] {
+      let scheme = url.scheme?.lowercased()
+      guard scheme == "https" || scheme == "http" else { return nil }
+      guard url.host != nil, url.user == nil, url.password == nil else { return nil }
+    }
+    let previousHeaders = currentRequestHeaders
+    let reader = MarcoAetherLoader.audioReader()
+    audioScan?.cancel()
+    let task = Task.detached(priority: .utility) {
+      try await MarcoRepeatedAudio.detect(first: current, firstHeaders: previousHeaders, second: next,
+                                          secondHeaders: headers, readStream: { reader?.edges($0, headers: $1) })
+    }
+    audioScan = task
+    return try await task.value
+  }
+
+  @MainActor
+  func previewFrame(_ seconds: Double) async -> String? {
+    guard seconds.isFinite, seconds >= 0 else { return nil }
+    if let aether { return await aether.previewFrame(seconds) }
+    guard appliedEngine == "avplayer", let item = player.currentItem,
+          item.duration.seconds.isFinite, item.duration.seconds > 0 else { return nil }
+    let target = min(seconds, max(0, item.duration.seconds - 0.25))
+    let key = Int(target / 2)
+    if let hit = frameCache[key] { return hit }
+    let generator = AVAssetImageGenerator(asset: item.asset)
+    generator.appliesPreferredTrackTransform = true
+    generator.maximumSize = CGSize(width: 288, height: 162)
+    generator.requestedTimeToleranceBefore = CMTime(seconds: 0.8, preferredTimescale: 600)
+    generator.requestedTimeToleranceAfter = generator.requestedTimeToleranceBefore
+    frameGenerator?.cancelAllCGImageGeneration()
+    frameGenerator = generator
+    defer { if frameGenerator === generator { frameGenerator = nil } }
+    do {
+      let frame = try await generator.image(at: CMTime(seconds: target, preferredTimescale: 600))
+      guard player.currentItem === item, frameGenerator === generator,
+            let bytes = UIImage(cgImage: frame.image).jpegData(compressionQuality: 0.63) else { return nil }
+      let data = "data:image/jpeg;base64," + bytes.base64EncodedString()
+      if frameCache.count >= 14 { frameCache.removeAll(keepingCapacity: true) }
+      frameCache[key] = data
+      return data
+    } catch { return nil }
+  }
+
   private func reportFailure(_ error: NSError?) {
+    if backgroundToken != nil {
+      backgroundQueue.removeAll()
+      return
+    }
     let cause = (error?.userInfo[NSUnderlyingErrorKey] as? NSError) ?? error
     let transient = cause?.domain == NSURLErrorDomain && [
       NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost, NSURLErrorNotConnectedToInternet,
@@ -125,7 +205,7 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
   }
 
   private func configureLayers() {
-    playerLayer.player = mpv == nil ? player : nil
+    playerLayer.player = mpv == nil && aether == nil ? player : nil
     playerLayer.videoGravity = resizeMode == "fill" ? .resizeAspectFill : resizeMode == "stretch" ? .resize : .resizeAspect
     if let layer = mpv?.videoLayer {
       CATransaction.begin()
@@ -134,23 +214,39 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
       layer.contentsGravity = resizeMode == "fill" ? .resizeAspectFill : resizeMode == "stretch" ? .resize : .resizeAspect
       CATransaction.commit()
     }
+    aether?.surface.frame = bounds
+    aether?.setLayout(resizeMode)
   }
 
   func applyProps() {
-    let nextEngine = preferredEngine == "mpv" && MarcoMPVPlayback.isSupported() ? "mpv" : "avplayer"
+    // The original React view stays mounted while the system PiP window plays
+    // the next item on its existing AVPlayer. Old props must not reload it.
+    if backgroundToken != nil { configureLayers(); return }
+    let nextEngine = preferredEngine == "aether" && MarcoAetherLoader.framework != nil ? "aether" :
+      preferredEngine == "mpv" && MarcoMPVPlayback.isSupported() ? "mpv" : "avplayer"
+    let enhancement = nextEngine == "aether" ? "\(upscale)/\(fullDolbyVision)" : ""
     requestHeaders = requestedHeaders.filter { key, value in
       !key.isEmpty && key.count <= 128 && value.count <= 8192 &&
         key.rangeOfCharacter(from: .newlines) == nil && value.rangeOfCharacter(from: .newlines) == nil
     }
-    if currentSource != requestedSource || currentRequestHeaders != requestHeaders || appliedEngine != nextEngine {
+    if currentSource != requestedSource || currentRequestHeaders != requestHeaders ||
+       appliedEngine != nextEngine || activeEnhancement != enhancement {
       mpv?.invalidate()
       mpv = nil
+      aether?.event = nil
+      aether?.stop()
+      aether?.surface.removeFromSuperview()
+      aether = nil
       player.pause()
       removeCurrentItemObservers()
       player.replaceCurrentItem(with: nil)
       currentSource = nil
       appliedVolume = -1
       appliedEngine = nextEngine
+      activeEnhancement = enhancement
+      backgroundQueue.removeAll()
+      backgroundCompleted.removeAll()
+      backgroundOutro = 0
       setSource(requestedSource)
     }
     configureLayers()
@@ -158,7 +254,35 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
       appliedVolume = volume
       player.volume = Float(volume)
       mpv?.volume(volume)
+      aether?.setVolume(Float(volume))
     }
+  }
+
+  private func setupAether(_ url: URL) {
+    guard let runtime = MarcoAetherLoader.make() else {
+      currentSource = requestedSource
+      onPlaybackError(["message": "AetherEngine 加载失败。", "engineFallback": true])
+      return
+    }
+    currentSource = requestedSource
+    currentRequestHeaders = requestHeaders
+    aether = runtime
+    runtime.event = { [weak self, weak runtime] name, payload in
+      guard let self, let runtime, self.aether === runtime else { return }
+      switch name {
+      case "status": self.onStatusChange(payload)
+      case "progress": self.onProgress(payload)
+      case "media": self.onMediaInfo(payload)
+      case "error": self.onPlaybackError(payload)
+      default: break
+      }
+    }
+    runtime.surface.isUserInteractionEnabled = false
+    addSubview(runtime.surface)
+    configureLayers()
+    onPictureState(["active": false, "available": false])
+    runtime.load(url, headers: requestHeaders, upscale: upscale, fullDolbyVision: fullDolbyVision)
+    runtime.setVolume(Float(volume))
   }
 
   private func setupMPV(_ source: String) {
@@ -182,7 +306,7 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
     playback.load(url: source, headers: requestHeaders)
   }
 
-  private func setSource(_ source: String?) {
+  private func setSource(_ source: String?, inPictureContinuity: Bool = false) {
     guard let source = source, !source.isEmpty else {
       player.pause()
       removeCurrentItemObservers()
@@ -210,9 +334,13 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
       setupMPV(source)
       return
     }
+    if appliedEngine == "aether" {
+      setupAether(url)
+      return
+    }
 
     player.pause()
-    removeCurrentItemObservers()
+    removeCurrentItemObservers(keepPicture: inPictureContinuity)
 
     let assetOptions: [String: Any] = [
       "AVURLAssetHTTPHeaderFieldsKey": requestHeaders
@@ -242,7 +370,24 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
         switch observedItem.status {
         case .readyToPlay:
           self.configurePicture()
+          self.schedulePictureBoundary(for: observedItem)
           self.loadMediaInfo(observedItem)
+          if let start = self.backgroundStart {
+            self.backgroundStart = nil
+            if start <= 0 {
+              self.player.playImmediately(atRate: self.preferredPlaybackRate)
+            } else {
+              let time = CMTime(seconds: start, preferredTimescale: 600)
+              self.player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                DispatchQueue.main.async {
+                  if let self, self.player.currentItem === observedItem, self.backgroundToken != nil {
+                    self.player.playImmediately(atRate: self.preferredPlaybackRate)
+                  }
+                }
+              }
+            }
+            return
+          }
           self.emitStatus("ready")
           self.emitProgress()
 
@@ -360,6 +505,8 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
         return
       }
 
+      if self.advancePicture(from: endedItem) { return }
+      if self.backgroundToken != nil { self.recordBackgroundCompletion(endedItem) }
       self.emitStatus("ended")
       self.emitProgress()
     }
@@ -424,6 +571,7 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
 
   func selectTrack(_ type: String, _ id: Int) {
     if let mpv { mpv.select(type: type, id: id); return }
+    if let aether { aether.select(type, id: id); return }
     guard let item = player.currentItem else { return }
     let subtitle = type == "subtitle"
     guard let group = subtitle ? subtitleGroup : audioGroup else { return }
@@ -443,6 +591,67 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
     pictureObservation = picture?.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] _, _ in
       DispatchQueue.main.async { self?.emitPictureState() }
     }
+  }
+
+  func stagePictureEpisodes(_ json: String) {
+    guard appliedEngine == "avplayer", backgroundToken == nil, json.utf8.count <= 40_000,
+          let data = json.data(using: .utf8),
+          let raw = try? JSONSerialization.jsonObject(with: data) else { return }
+    let envelope = raw as? [String: Any]
+    guard let entries = envelope?["episodes"] as? [[String: Any]] ?? raw as? [[String: Any]] else { return }
+    let outro = envelope?["outro"] as? Double ?? 0
+    backgroundOutro = outro.isFinite ? min(1_800, max(0, outro)) : 0
+    backgroundQueue = entries.prefix(2).compactMap { entry in
+      guard let token = entry["token"] as? String, !token.isEmpty, token.count <= 32,
+            let address = entry["url"] as? String, let url = URL(string: address),
+            ["https", "http"].contains(url.scheme?.lowercased() ?? ""), url.host != nil,
+            url.user == nil, url.password == nil else { return nil }
+      let headers = (entry["headers"] as? [String: String] ?? [:]).filter { key, value in
+        key.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil &&
+          value.utf8.count <= 8192 && value.rangeOfCharacter(from: .newlines) == nil
+      }
+      let start = entry["start"] as? Double ?? 0
+      return Continuation(token: token, address: address, headers: headers, start: start.isFinite ? max(0, start) : 0)
+    }
+    if let item = player.currentItem { schedulePictureBoundary(for: item) }
+  }
+
+  private func schedulePictureBoundary(for item: AVPlayerItem) {
+    if let pictureBoundary { player.removeTimeObserver(pictureBoundary); self.pictureBoundary = nil }
+    let duration = item.duration.seconds
+    guard !backgroundQueue.isEmpty, duration.isFinite, duration >= 3 else { return }
+    // Hand the layer its next episode while PiP is still active. AVKit can close the
+    // window at natural end before the item-end callback is delivered.
+    let skip = duration > backgroundOutro + 10 ? max(0.35, backgroundOutro) : 0.35
+    let boundary = CMTime(seconds: duration - skip, preferredTimescale: 600)
+    pictureBoundary = player.addBoundaryTimeObserver(forTimes: [NSValue(time: boundary)], queue: .main) { [weak self, weak item] in
+      if let item { _ = self?.advancePicture(from: item) }
+    }
+  }
+
+  private func advancePicture(from item: AVPlayerItem) -> Bool {
+    guard player.currentItem === item, UIApplication.shared.applicationState != .active,
+          picture?.isPictureInPictureActive == true, !backgroundQueue.isEmpty else { return false }
+    recordBackgroundCompletion(item)
+    let next = backgroundQueue.removeFirst()
+    backgroundToken = next.token
+    backgroundStart = next.start
+    requestHeaders = next.headers
+    setSource(next.address, inPictureContinuity: true)
+    return true
+  }
+
+  private func recordBackgroundCompletion(_ item: AVPlayerItem) {
+    let duration = item.duration.seconds
+    let token = backgroundToken ?? "initial"
+    guard duration.isFinite, duration > 0, !backgroundCompleted.contains(where: { $0["token"] as? String == token }) else { return }
+    backgroundCompleted.append(["token": token, "duration": duration])
+  }
+
+  func pictureHandoff() -> [String: Any]? {
+    guard let token = backgroundToken, picture?.isPictureInPictureActive != true else { return nil }
+    let seconds = player.currentTime().seconds
+    return ["token": token, "position": seconds.isFinite ? seconds : 0, "completed": backgroundCompleted]
   }
 
   private func emitPictureState(_ message: String = "") {
@@ -493,7 +702,7 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
       forInterval: interval,
       queue: .main
     ) { [weak self] _ in
-      if self?.mpv == nil { self?.emitProgress() }
+      if self?.mpv == nil && self?.aether == nil { self?.emitProgress() }
     }
   }
 
@@ -530,15 +739,16 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
   }
 
   func setPlaybackRate(_ rate: Double) {
-    guard rate.isFinite, rate >= 0.5, rate <= 3.0 else {
+    guard rate.isFinite, rate >= 0.5, rate <= 4.0 else {
       onPlaybackError([
-        "message": "Playback rate must be between 0.5x and 3.0x."
+        "message": "Playback rate must be between 0.5x and 4.0x."
       ])
       return
     }
 
     preferredPlaybackRate = Float(rate)
     if let mpv { mpv.rate(rate); return }
+    if let aether { aether.setRate(Float(rate)); return }
     player.defaultRate = preferredPlaybackRate
 
     if player.timeControlStatus != .paused {
@@ -570,6 +780,10 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
   }
 
   func play() {
+    if let aether {
+      if activateAudioSession() { aether.play() }
+      return
+    }
     if let mpv {
       if activateAudioSession() { mpv.pause(false) }
       return
@@ -590,11 +804,13 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
   }
 
   func pause() {
+    if let aether { aether.pause(); return }
     if let mpv { mpv.pause(true); return }
     player.pause()
   }
 
   func stop() {
+    if let aether { aether.pause(); aether.seek(0); return }
     if let mpv { mpv.pause(true); mpv.seek(0); return }
     player.pause()
 
@@ -639,6 +855,7 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
     }
 
     if let mpv { mpv.seek(seconds); return }
+    if let aether { aether.seek(seconds); return }
     guard let item = player.currentItem else {
       onPlaybackError([
         "message": "No video source has been loaded."
@@ -676,6 +893,7 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
   }
 
   private func emitStatus(_ status: String) {
+    if backgroundToken != nil { return }
     let currentTime = player.currentTime().seconds
     let duration = player.currentItem?.duration.seconds ?? 0
 
@@ -687,6 +905,7 @@ public class MarcoAVPlayerView: ExpoView, AVPictureInPictureControllerDelegate {
   }
 
   private func emitProgress() {
+    if backgroundToken != nil { return }
     let item = player.currentItem
     let currentTime = player.currentTime().seconds
     let duration = item?.duration.seconds ?? 0
@@ -706,6 +925,7 @@ public class MarcoAVPlayerModule: Module {
   public func definition() -> ModuleDefinition {
     Name("MarcoAVPlayer")
     Constant("mpvSupported") { MarcoMPVPlayback.isSupported() }
+    Constant("aetherSupported") { MarcoAetherLoader.framework != nil }
 
     View(MarcoAVPlayerView.self) {
       Events("onStatusChange", "onPlaybackError", "onProgress", "onBufferingChange", "onMediaInfo", "onPictureState")
@@ -720,6 +940,12 @@ public class MarcoAVPlayerModule: Module {
 
       Prop("engine") { (view: MarcoAVPlayerView, engine: String?) in
         view.preferredEngine = engine ?? "avplayer"
+      }
+      Prop("upscale") { (view: MarcoAVPlayerView, enabled: Bool?) in
+        view.upscale = enabled ?? false
+      }
+      Prop("fullDolbyVision") { (view: MarcoAVPlayerView, enabled: Bool?) in
+        view.fullDolbyVision = enabled ?? false
       }
 
       Prop("resizeMode") { (view: MarcoAVPlayerView, mode: String?) in
@@ -738,6 +964,22 @@ public class MarcoAVPlayerModule: Module {
 
       AsyncFunction("togglePictureInPicture") { (view: MarcoAVPlayerView) in
         view.togglePictureInPicture()
+      }
+
+      AsyncFunction("previewFrame") { (view: MarcoAVPlayerView, seconds: Double) in
+        await view.previewFrame(seconds)
+      }
+
+      AsyncFunction("detectRepeatedAudio") { (view: MarcoAVPlayerView, url: String, headers: [String: String]) in
+        try await view.detectRepeatedAudio(url, headers: headers)
+      }
+
+      AsyncFunction("stagePictureEpisodes") { (view: MarcoAVPlayerView, json: String) in
+        view.stagePictureEpisodes(json)
+      }
+
+      AsyncFunction("pictureHandoff") { (view: MarcoAVPlayerView) in
+        view.pictureHandoff()
       }
 
       AsyncFunction("play") { (view: MarcoAVPlayerView) in

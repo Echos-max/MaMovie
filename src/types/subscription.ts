@@ -1,6 +1,8 @@
 export type TvBoxApiKind =
   | 'csp-plugin'
   | 'http-api'
+  | 'media-playlist'
+  | 'telegram'
   | 'javascript'
   | 'catpaw'
   | 'drpy'
@@ -82,6 +84,9 @@ export interface MovieSourceRecord {
   site_type: number | null;
   api_kind: TvBoxApiKind;
   enabled?: number;
+  pinned?: number;
+  search_enabled?: number;
+  custom_group?: string | null;
   searchable: number;
   quick_search: number;
   filterable: number;

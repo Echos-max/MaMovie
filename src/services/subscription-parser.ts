@@ -13,6 +13,10 @@ import { downloadSpiderScript } from './source-adapters/script-download';
 import { readPlaybackAdHosts, readPlaybackRules, readTvBoxParseServices } from './source-adapters/parse-services';
 import { catPawBundleRevision, catPawSitePath, invokeCatPaw } from './script-runtimes/catpaw-runtime';
 import { parseConfigJson } from './config-json';
+import { readMediaPlaylist, type MediaPlaylist } from './media-playlist';
+import { playlistHeaders, splitPlaylistAddress } from './playlist-headers';
+import { requestSubscription, sourceFileUrl, subscriptionUserAgent } from './subscription-http';
+import { fetchTelegramPreview, telegramChannel } from './telegram-channel';
 import { readDepot } from './subscription-depot';
 import { asCatalogConfig } from './jvm-catalog';
 import { gunzipIfNeeded, tryDecodeBase64Config, unpackConfigText } from './config-crypto';
@@ -32,7 +36,6 @@ function readString(value: unknown): string | null {
     ? value.trim()
     : null;
 }
-
 function readFlag(value: unknown, defaultValue = false): boolean {
   if (value === null || value === undefined) return defaultValue;
   return (
@@ -82,7 +85,7 @@ function isExcludedSource(
   return (
     /^csp_(?:live(?:ai|_)|webdav(?:guard)?$|emby(?:diy)?(?:guard)?$|fakeai115shareguard$|soai[a-z0-9]*guard$|sokaka(?:guard)?$|alistguard$|push(?:guard)?$)/i.test(api) ||
     /panconfigguard|mypanguard/i.test(signature) ||
-    /网盘|配置中心/.test(signature)
+    /配置中心/.test(signature)
   );
 }
 
@@ -114,7 +117,8 @@ function extractConfigText(bytes: Uint8Array): string {
   const text = decodeUtf8Bytes(raw).replace(/^\uFEFF/, '').trim();
   const unpacked = unpackConfigText(text);
   if (unpacked !== text) return unpacked.replace(/^\uFEFF/, '').trim();
-  if (text.startsWith('{') || text.startsWith('[') || text.startsWith('//') || text.startsWith('/*') || /^<(?:\?xml\b|rss\b)/i.test(text)) {
+  if (text.startsWith('{') || text.startsWith('[') || text.startsWith('//') || text.startsWith('/*') ||
+      /^<(?:\?xml\b|rss\b|feed\b)/i.test(text) || /^#EXTM3U\b/i.test(text) || /,\s*(?:#genre#|https?:\/\/)/i.test(text)) {
     return text;
   }
   if (text.startsWith('base64://') || text.startsWith('data:')) {
@@ -122,7 +126,7 @@ function extractConfigText(bytes: Uint8Array): string {
     if (decoded) return decoded;
   }
 
-  throw new Error('无法识别订阅格式。支持 TVBox 配置（含 2423...2324 加密、gzip）、JSON/XML 点播接口和远程 JS/Python Spider。');
+  throw new Error('无法识别订阅格式。支持 TVBox、多仓、JSON/XML 点播、JS/Python、M3U/TXT 和视频 RSS。');
 }
 
 async function validateRemoteSpiderUrl(url: URL) {
@@ -184,21 +188,58 @@ function parseRemoteSpiderUrl(url: URL): ParsedTvBoxConfig | null {
   };
 }
 
+function playlistSource(
+  siteKey: string, name: string, api: string, playlist?: MediaPlaylist, headers?: Record<string, string>,
+): ParsedMovieSource {
+  return {
+    siteKey, name, api, siteType: null, apiKind: 'media-playlist',
+    searchable: true, quickSearch: true, filterable: false, ext: null,
+    raw: { key: siteKey, name, api, playlist, playlistHeaders: headers },
+  };
+}
+
+function embeddedPlaylists(root: JsonRecord, origin: string | null) {
+  if (!Array.isArray(root.lives)) return [];
+  const seen = new Set<string>();
+  return root.lives.flatMap(entry => {
+    if (!isRecord(entry)) return [];
+    const reference = readString(entry.url);
+    if (!reference) return [];
+    const input = splitPlaylistAddress(reference);
+    if (/\.(?:js|mjs|cjs|py)(?:[?#]|$)/i.test(input.address)) return [];
+    try {
+      const url = resolveSourceHttpUrl(input.address, origin);
+      if (url.username || url.password) return [];
+      const name = readString(entry.name) ?? url.hostname;
+      const key = readString(entry.key) ?? `${name}:${url.host}${url.pathname}`;
+      const headers = { ...input.headers, ...playlistHeaders({ 'User-Agent': entry.ua }), ...playlistHeaders(entry.header ?? entry.headers) };
+      const identity = JSON.stringify([url.href, Object.entries(headers).sort(([a], [b]) => a.localeCompare(b))]);
+      if (seen.has(identity)) return [];
+      seen.add(identity);
+      return [playlistSource('live-list:' + key, name, url.href, undefined, headers)];
+    } catch { return []; }
+  });
+}
+
 export function parseTvBoxConfig(input: unknown, originUrl: string | null = null): ParsedTvBoxConfig {
-  const depot = readDepot(input, originUrl);
+  const normalized = Array.isArray(input) && input.some(item => isRecord(item) && readString(item.api))
+    ? { sites: input }
+    : isRecord(input) && readString(input.api) && !('sites' in input)
+      ? { sites: [input] }
+      : input;
+  const depot = readDepot(normalized, originUrl);
   if (depot) throw depot;
-  if (!isRecord(input)) {
+  if (!isRecord(normalized)) {
     throw new Error('订阅内容不是有效的 JSON 对象。');
   }
 
-  const configRoot = isRecord(input.data) && Array.isArray(input.data.sites)
-    ? input.data
-    : isRecord(input.config) && Array.isArray(input.config.sites)
-      ? input.config
-      : input;
-  if (!Array.isArray(configRoot.sites)) {
-    if (!originUrl || 'format' in input || 'configOriginUrl' in input) {
-      const catalog = asCatalogConfig(input);
+  const document = normalized;
+  const roots = [document, document.data, document.config, document.video].filter(isRecord);
+  const configRoot = roots.find(entry => Array.isArray(entry.sites)) ??
+    roots.find(entry => Array.isArray(entry.lives));
+  if (!configRoot) {
+    if (!originUrl || 'format' in document || 'configOriginUrl' in document) {
+      const catalog = asCatalogConfig(document);
       if (catalog) return parseTvBoxConfig(catalog, originUrl);
     }
     throw new Error('配置中没有有效的 sites 数组。');
@@ -207,7 +248,7 @@ export function parseTvBoxConfig(input: unknown, originUrl: string | null = null
   // Yingxia defines this as a subscription-level map, not a per-site field.
   // Keep only string values; resolve and protocol-check them against the final
   // response URL after fetchAndParseTvBoxConfig has followed redirects.
-  const portsValue = configRoot.yingxiaPorts ?? input.yingxiaPorts;
+  const portsValue = configRoot.yingxiaPorts ?? document.yingxiaPorts;
   const yingxiaPorts: Record<string, string> = {};
   if (isRecord(portsValue)) {
     for (const [className, scriptUrl] of Object.entries(portsValue)) {
@@ -219,11 +260,12 @@ export function parseTvBoxConfig(input: unknown, originUrl: string | null = null
     }
   }
 
-  const defaultJar = readString(configRoot.spider) ?? readString(input.spider);
+  const defaultJar = readString(configRoot.spider) ?? readString(document.spider);
   const sites: ParsedMovieSource[] = [];
   const usedKeys = new Set<string>();
 
-  configRoot.sites.forEach((item, index) => {
+  const sourceRows: unknown[] = Array.isArray(configRoot.sites) ? configRoot.sites : [];
+  sourceRows.forEach((item, index) => {
     if (!isRecord(item)) {
       return;
     }
@@ -233,7 +275,12 @@ export function parseTvBoxConfig(input: unknown, originUrl: string | null = null
       return;
     }
 
-    if (originUrl && !/\.(?:[cm]?js|py)(?:$|[?#])/i.test(api) && /^(?:[.]{1,2}\/|\/)/.test(api)) {
+    const siteType = typeof item.type === 'number' && Number.isFinite(item.type)
+      ? item.type
+      : typeof item.type === 'string' && /^\d+$/.test(item.type.trim()) ? Number(item.type.trim()) : null;
+    const relativeHttpApi = siteType !== null && [0, 1, 2, 4].includes(siteType) &&
+      !/^[a-z][a-z\d+.-]*:/i.test(api) && !/^csp_/i.test(api);
+    if (originUrl && !/\.(?:[cm]?js|py)(?:$|[?#])/i.test(api) && (/^(?:[.]{1,2}\/|\/)/.test(api) || relativeHttpApi)) {
       try {
         const resolved = resolveSourceHttpUrl(api, originUrl);
         if (/^https?:$/.test(resolved.protocol)) api = resolved.toString();
@@ -263,11 +310,7 @@ export function parseTvBoxConfig(input: unknown, originUrl: string | null = null
       siteKey,
       name,
       api,
-      siteType: typeof item.type === 'number' && Number.isFinite(item.type)
-        ? item.type
-        : typeof item.type === 'string' && /^\d+$/.test(item.type.trim())
-          ? Number(item.type.trim())
-          : null,
+      siteType,
       apiKind,
       // TVBox's documented defaults are searchable=1 and quickSearch=1.
       // Explicit zero values remain disabled.
@@ -281,6 +324,13 @@ export function parseTvBoxConfig(input: unknown, originUrl: string | null = null
     });
   });
 
+  const playlistRoot = Array.isArray(configRoot.lives) ? configRoot : document;
+  for (const site of embeddedPlaylists(playlistRoot, originUrl)) {
+    while (usedKeys.has(site.siteKey)) site.siteKey += '_';
+    usedKeys.add(site.siteKey);
+    sites.push(site);
+  }
+
   if (sites.length === 0) {
     throw new Error('配置中没有包含有效的影视资源站。');
   }
@@ -289,15 +339,28 @@ export function parseTvBoxConfig(input: unknown, originUrl: string | null = null
     name:
       readString(configRoot.name) ??
       readString(configRoot.title) ??
-      readString(input.name) ??
-      readString(input.title) ??
-      readString(input.configName),
+      readString(document.name) ??
+      readString(document.title) ??
+      readString(document.configName),
     sites,
     yingxiaPorts,
     configOriginUrl: originUrl,
-    parseServices: readTvBoxParseServices(configRoot.parses ?? input.parses, originUrl ?? undefined),
-    playbackAdHosts: readPlaybackAdHosts(configRoot.ads ?? input.ads),
-    playbackRules: readPlaybackRules(configRoot.rules ?? input.rules),
+    parseServices: readTvBoxParseServices(configRoot.parses ?? document.parses, originUrl ?? undefined),
+    playbackAdHosts: readPlaybackAdHosts(configRoot.ads ?? document.ads),
+    playbackRules: readPlaybackRules(configRoot.rules ?? document.rules),
+  };
+}
+
+function playlistConfig(text: string, origin: string | null, headers?: Record<string, string>): ParsedTvBoxConfig | null {
+  const playlist = readMediaPlaylist(text, origin);
+  if (!playlist) return null;
+  if (!playlist.entries.length) throw new Error('列表中没有可播放的 HTTP 视频。RSS/Atom 需要提供视频附件。');
+  const name = playlist.name || (playlist.live ? '直播列表' : '视频 RSS');
+  return {
+    name,
+    sites: [playlistSource('media-list', name, origin ?? 'local-media-list', playlist, headers)],
+    yingxiaPorts: {},
+    configOriginUrl: origin,
   };
 }
 
@@ -308,13 +371,15 @@ export function parseLocalTvBoxConfig(bytes: Uint8Array): ParsedTvBoxConfig {
     text = extractConfigText(bytes).replace(/^\uFEFF/, '').trim()
       .replace(/^(?:\s*\/\/[^\r\n]*[\r\n])+/, '');
   } catch {
-    throw new Error('请选择 UTF-8 编码的 TVBox JSON 订阅文件。');
+    throw new Error('请选择 UTF-8 编码的 JSON、M3U、TXT 或视频 RSS/Atom 订阅文件。');
   }
+  const playlist = playlistConfig(text, null);
+  if (playlist) return playlist;
   let input: unknown;
   try {
     input = parseConfigJson(text);
   } catch {
-    throw new Error('请选择 UTF-8 编码的 TVBox JSON 订阅文件。');
+    throw new Error('请选择 UTF-8 编码的 TVBox、M3U、TXT 或视频 RSS 文件。');
   }
   const origin = isRecord(input) ? readString(input.configOriginUrl) : null;
   if (!origin) return parseTvBoxConfig(input);
@@ -328,7 +393,8 @@ export function parseLocalTvBoxConfig(bytes: Uint8Array): ParsedTvBoxConfig {
 export async function fetchAndParseTvBoxConfig(
   url: string,
 ): Promise<ParsedTvBoxConfig> {
-  const normalizedUrl = url.trim();
+  const input = splitPlaylistAddress(url.trim());
+  const normalizedUrl = input.address;
 
   let parsedUrl: URL;
   try {
@@ -339,6 +405,23 @@ export async function fetchAndParseTvBoxConfig(
 
   if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
     throw new Error('订阅地址只支持 HTTP 或 HTTPS。');
+  }
+
+  const channel = telegramChannel(parsedUrl);
+  if (channel) {
+    const posts = await fetchTelegramPreview(channel);
+    if (!posts.length) throw new Error('这个 Telegram 频道的公开网页预览没有可读帖子。');
+    const api = `https://t.me/${channel}`;
+    const name = `Telegram @${channel}`;
+    const siteKey = `telegram:${channel}`;
+    return {
+      name, configOriginUrl: api, yingxiaPorts: {},
+      sites: [{
+        siteKey, name, api, siteType: null, apiKind: 'telegram',
+        searchable: true, quickSearch: true, filterable: false, ext: null,
+        raw: { key: siteKey, name, api },
+      }],
+    };
   }
 
   if (isCctvDramaSubscription(parsedUrl)) {
@@ -355,7 +438,8 @@ export async function fetchAndParseTvBoxConfig(
   }
 
   if (/\.js\.md5$/i.test(parsedUrl.pathname)) {
-    return readCatPawSubscription(parsedUrl, parsedUrl);
+    const origin = sourceFileUrl(parsedUrl);
+    return readCatPawSubscription(origin, origin);
   }
 
   const directScript = parseRemoteSpiderUrl(parsedUrl);
@@ -364,6 +448,9 @@ export async function fetchAndParseTvBoxConfig(
     if (directScript.sites[0].apiKind === 'javascript' && downloaded.script.includes('catServerFactory')) {
       return readCatPawSubscription(downloaded.url, parsedUrl);
     }
+    directScript.configOriginUrl = downloaded.url.href;
+    directScript.sites[0].api = downloaded.url.href;
+    directScript.sites[0].raw.api = downloaded.url.href;
     return directScript;
   }
 
@@ -374,33 +461,15 @@ export async function fetchAndParseTvBoxConfig(
   );
 
   try {
-    const response = await fetch(normalizedUrl, {
-      method: 'GET',
-      headers: {
-        Accept: 'application/json, text/plain, */*',
-      },
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      throw new Error(`订阅请求失败，HTTP ${response.status}。`);
-    }
-
-    const contentLength = Number(
-      response.headers.get('content-length') ?? 0,
-    );
-
-    if (contentLength > MAX_CONFIG_SIZE) {
-      throw new Error('订阅文件超过 5 MB，暂不支持导入。');
-    }
-
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength > MAX_CONFIG_SIZE) {
-      throw new Error('订阅文件超过 5 MB，暂不支持导入。');
-    }
+    const { bytes, origin: originUrl } = await requestSubscription(parsedUrl, {
+      Accept: 'application/json, text/plain, */*',
+      'User-Agent': subscriptionUserAgent,
+      ...input.headers,
+    }, controller.signal, MAX_CONFIG_SIZE);
     const text = extractConfigText(bytes).replace(/^\uFEFF/, '').trim();
     const normalizedText = text.replace(/^(?:\s*\/\/[^\r\n]*[\r\n])+/, '').trim();
-    const originUrl = response.url || normalizedUrl;
+    const playlist = playlistConfig(normalizedText, originUrl, input.headers);
+    if (playlist) return playlist;
     if (/^<(?:\?xml\b|rss\b)/i.test(normalizedText)) {
       if (detectTvBoxVodType(null, normalizedText) === 0) return directVodConfig(parsedUrl, originUrl, 0);
       throw new Error('此 XML 地址未返回可识别的点播目录。');

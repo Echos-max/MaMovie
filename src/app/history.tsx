@@ -1,8 +1,11 @@
 import { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { Stack, useFocusEffect, useRouter } from 'expo-router';
+import { ui } from '@/constants/interface';
 import { Ionicons } from '@expo/vector-icons';
+import { MovieArtwork } from '@/components/movie-artwork';
+import { useTmdbArtworkAccount } from '@/hooks/use-tmdb-account';
 import {
   clearWatchHistory, listWatchHistory, removeWatchHistory, type HistoryItem, type HistoryScope,
 } from '@/services/database';
@@ -17,6 +20,7 @@ const tabs = [['all', '全部'], ['watching', '未看完'], ['completed', '已�
 
 export default function HistoryScreen() {
   const router = useRouter();
+  const artworkAccount = useTmdbArtworkAccount();
   const [scope, setScope] = useState<HistoryScope>('all');
   const [term, setTerm] = useState('');
   const [items, setItems] = useState<HistoryItem[]>([]);
@@ -75,14 +79,12 @@ export default function HistoryScreen() {
   }
 
   return (
-    <SafeAreaView style={styles.page}>
-      <View style={styles.header}>
-        <Pressable onPress={() => router.back()} style={styles.action}><Text style={styles.link}>返回</Text></Pressable>
-        <Text style={styles.heading}>观看历史</Text>
-        <Pressable style={styles.action} onPress={() => confirmRemoval()}><Text style={styles.remove}>清空</Text></Pressable>
-      </View>
+    <SafeAreaView style={styles.page} edges={['left', 'right', 'bottom']}>
+      <Stack.Toolbar placement="right">
+        <Stack.Toolbar.Button tintColor={ui.danger} disabled={!items.length} onPress={() => confirmRemoval()}>清空</Stack.Toolbar.Button>
+      </Stack.Toolbar>
       <TextInput autoCapitalize="none" clearButtonMode="while-editing" value={term} onChangeText={setTerm}
-        accessibilityLabel="筛选观看记录" placeholder="搜索片名、分集或片源" placeholderTextColor="#818a9c" style={styles.input} />
+        accessibilityLabel="筛选观看记录" placeholder="搜索片名、分集或片源" placeholderTextColor={ui.secondary} style={styles.input} />
       <View style={styles.tabs}>
         {tabs.map(([key, title]) => (
           <Pressable key={key} accessibilityRole="button" accessibilityState={{ selected: scope === key }}
@@ -101,8 +103,9 @@ export default function HistoryScreen() {
           return (
             <View style={styles.row}>
               <Pressable onPress={() => open(item)} style={styles.item} accessibilityRole="button" disabled={!item.available}>
-                {item.poster_url ? <Image source={{uri:item.poster_url}} style={styles.poster} /> :
-                  <View style={styles.poster}><Ionicons name="film-outline" color="#9ca3b3" size={24} /></View>}
+                <MovieArtwork work={{ title: item.movie_title, year: item.year }} account={artworkAccount}
+                  fallback={item.poster_url} style={styles.poster}
+                  placeholder={() => <View style={styles.poster}><Ionicons name="film-outline" color={ui.secondary} size={24} /></View>} />
                 <View style={styles.body}>
                   <Text numberOfLines={1} style={styles.title}>{item.movie_title}</Text>
                   <Text numberOfLines={1} style={styles.sub}>{[item.source_name || '片源已移除', item.line_name, item.episode_name].filter(Boolean).join(' · ')}</Text>
@@ -113,37 +116,34 @@ export default function HistoryScreen() {
                 </View>
               </Pressable>
               <Pressable style={styles.action} accessibilityLabel={`删除 ${item.movie_title} ${item.episode_name} 的记录`}
-                onPress={() => confirmRemoval(item)}><Ionicons name="trash-outline" size={18} color="#9faabf" /></Pressable>
+                onPress={() => confirmRemoval(item)}><Ionicons name="trash-outline" size={18} color={ui.secondary} /></Pressable>
             </View>
           );
         }}
-        ListFooterComponent={loading ? <ActivityIndicator style={styles.action} color="#97c2ff" /> : (more || error) ?
+        ListFooterComponent={loading ? <ActivityIndicator style={styles.action} color={ui.accent} /> : (more || error) ?
           <Pressable style={styles.action} onPress={() => void load(items.length)}><Text style={styles.link}>{error || '加载更多'}</Text></Pressable> : undefined} />
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  page: { flex: 1, backgroundColor: '#090b10', paddingHorizontal: 16 },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 },
+  page: { flex: 1, backgroundColor: ui.page, paddingHorizontal: 16 },
   action: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
-  heading: { fontSize: 18, fontWeight: '700', color: '#fff' },
-  link: { color: '#9bc5ff', fontSize: 14 },
-  remove: { color: '#ffa4a4', fontSize: 14 },
-  input: { color: '#fff', paddingHorizontal: 14, backgroundColor: '#191e28', minHeight: 44, borderRadius: 12 },
+  link: { color: ui.accent, fontSize: 14 },
+  input: { color: ui.text, paddingHorizontal: 14, backgroundColor: ui.fill, minHeight: 44, borderRadius: 12 },
   tabs: { flexDirection: 'row', gap: 5, marginVertical: 12 },
   tab: { flex: 1, paddingVertical: 11, borderRadius: 11, alignItems: 'center' },
-  selected: { backgroundColor: '#305887' },
-  white: { color: '#fff', fontWeight: '700' },
+  selected: { backgroundColor: ui.selected },
+  white: { color: ui.text, fontWeight: '700' },
   content: { paddingBottom: 28 },
-  row: { flexDirection: 'row', alignItems: 'center', paddingVertical: 13, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#303846' },
+  row: { flexDirection: 'row', alignItems: 'center', paddingVertical: 13, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: ui.separator },
   item: { flexDirection: 'row', flex: 1, alignItems: 'center', gap: 13 },
-  poster: { width: 62, height: 90, backgroundColor: '#202733', borderRadius: 8, justifyContent: 'center', alignItems: 'center' },
+  poster: { width: 62, height: 90, backgroundColor: ui.fill, borderRadius: 8, justifyContent: 'center', alignItems: 'center' },
   body: { flex: 1, gap: 6 },
-  title: { color: '#fff', fontSize: 16, fontWeight: '600' },
-  sub: { color: '#acb6c7', fontSize: 12 },
-  unavailable: { color: '#dfb572', fontSize: 12 },
-  bar: { height: 3, borderRadius: 2, backgroundColor: '#303847', marginTop: 3 },
-  progress: { height: 3, borderRadius: 2, backgroundColor: '#7ebaff' },
-  empty: { color: '#acb6c7', textAlign: 'center', marginTop: 60 },
+  title: { color: ui.text, fontSize: 16, fontWeight: '600' },
+  sub: { color: ui.secondary, fontSize: 12 },
+  unavailable: { color: ui.warning, fontSize: 12 },
+  bar: { height: 3, borderRadius: 2, backgroundColor: ui.fill, marginTop: 3 },
+  progress: { height: 3, borderRadius: 2, backgroundColor: ui.accent },
+  empty: { color: ui.secondary, textAlign: 'center', marginTop: 60 },
 });

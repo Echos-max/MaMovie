@@ -26,7 +26,7 @@ export async function pickSourceFile(type: string[], budget: number) {
 }
 
 export function pickSubscriptionFile() {
-  return pickSourceFile(['application/json', 'text/plain'], MAX_CONFIG_SIZE);
+  return pickSourceFile(['*/*'], MAX_CONFIG_SIZE);
 }
 
 export async function pickScriptFile() {
