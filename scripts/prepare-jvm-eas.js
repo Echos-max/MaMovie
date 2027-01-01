@@ -3,6 +3,7 @@ const { existsSync, readFileSync } = require('node:fs');
 const path = require('node:path');
 
 if (process.env.EAS_BUILD_PLATFORM === 'ios') {
+  require('./prepare-ios-cpython').preparePython();
   require('./prepare-ios-media')();
   if (process.env.MARCO_AETHER === '1') {
     const target = process.env.MARCO_JVM_TARGET === 'simulator' ? 'simulator' : 'device';
@@ -31,4 +32,7 @@ if (process.env.MARCO_JVM_SMOKE === '1') {
   } else {
     execFileSync('bash', [script, target, path.dirname(path.dirname(modulePath))], { stdio: 'inherit' });
   }
+  require('./verify-jvm-inputs').verifyJvm(target);
+} else if (process.env.EAS_BUILD_PLATFORM) {
+  require('./verify-jvm-inputs').verifyPlaceholder();
 }

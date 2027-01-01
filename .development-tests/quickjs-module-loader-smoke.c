@@ -72,6 +72,24 @@ int main(void) {
   const char *root_probe = "__marcoModuleNamespace.value";
   status = MarcoQuickJSEvaluate(session, root_probe, strlen(root_probe), 10000, &result, &message);
   if (status != MARCO_QUICKJS_STATUS_OK || !result || strcmp(result, "7") != 0) goto fail;
+  MarcoQuickJSFreeString(result); result = NULL;
+
+  const char *zip_files =
+    "globalThis.__marcoZipModules = Object.create(null);"
+    "__marcoZipModules['https://local-spider.invalid/dir/dep.js'] = "
+    "'import {value} from \"../data.js\"; export const answer = value + 2;';"
+    "__marcoZipModules['https://local-spider.invalid/data.js'] = 'export const value = 40;';";
+  status = MarcoQuickJSEvaluate(session, zip_files, strlen(zip_files), 10000, &result, &message);
+  if (status != MARCO_QUICKJS_STATUS_OK) goto fail;
+  MarcoQuickJSFreeString(result); result = NULL;
+  const char *zip_entry = "import {answer} from './dep.js'; export {answer};";
+  status = MarcoQuickJSEvaluateModule(session, zip_entry, strlen(zip_entry),
+    "https://local-spider.invalid/dir/main.js", 10000, &result, &message);
+  if (status != MARCO_QUICKJS_STATUS_OK) goto fail;
+  MarcoQuickJSFreeString(result); result = NULL;
+  const char *zip_probe = "__marcoModuleNamespace.answer";
+  status = MarcoQuickJSEvaluate(session, zip_probe, strlen(zip_probe), 10000, &result, &message);
+  if (status != MARCO_QUICKJS_STATUS_OK || !result || strcmp(result, "42") != 0) goto fail;
   MarcoQuickJSFreeString(result);
   MarcoQuickJSFreeString(message);
   MarcoQuickJSDestroySession(session);

@@ -2,10 +2,13 @@ import type { MovieSourceRecord } from '../types/subscription';
 import { dataSource, isEndpoint, isFormat, parseDataRule, type DataMode } from './data-extension';
 import { resolveSourceHttpUrl } from './source-http-url';
 import { downloadSpiderScript, scriptByteLength } from './source-adapters/script-download';
+import { readZipExtAssets } from './source-adapters/zip-ext';
+import { catPawBundleRevision, catPawRuntimeAvailable, catPawSitePath, invokeCatPaw } from './script-runtimes/catpaw-runtime';
 
 type Rule = {
-  id: string; apis: string[]; namePattern: string; kind: 'javascript' | 'python' | 'drpy' | DataMode;
+  id: string; apis: string[]; namePattern: string; kind: 'javascript' | 'python' | 'drpy' | 'catpaw' | DataMode;
   t4Mode?: 'legacy'; scriptUrl: string; inlineScript?: string; headers: Record<string,string>; sha256: string; extOverride?: unknown;
+  catPawSite?: string; catPawRevision?: string; sourceOrigin?: string; siteKey?: string;
 };
 export type AdapterPack = {
   id: string; name: string; author: string; version: string; description: string; sourceUrl: string;
@@ -43,6 +46,17 @@ function parseRule(value: unknown, index: number, origin: string): Rule {
   if (!apis.length && !namePattern) throw new Error('缺少接口或片源名称匹配条件 ' + id);
   const rawKind = text(entry.kind ?? entry.engine ?? 'js').toLowerCase();
   const kind = rawKind === 'js' ? 'javascript' : rawKind === 'py' ? 'python' : rawKind;
+  if (kind === 'catpaw') {
+    const scriptUrl = checkedUrl(text(entry.scriptUrl ?? entry.url), origin);
+    const sourceOrigin = checkedUrl(text(entry.sourceOrigin));
+    const catPawSite = catPawSitePath(entry.catPawSite);
+    if (new URL(scriptUrl).protocol !== 'https:' || !/\.js\.md5$/i.test(new URL(scriptUrl).pathname) ||
+        !catPawSite?.endsWith('/3') || !apis.length || apis.some(api => api.endsWith('*')) || namePattern) {
+      throw new Error('CatPawOpen 扩展需要 HTTPS 校验入口、原订阅地址、精确 CSP 类名和点播站点路径。');
+    }
+    return { id, apis, namePattern, kind, scriptUrl, headers: {}, sha256: '', catPawSite, sourceOrigin,
+      siteKey: text(entry.matchSiteKey) || undefined };
+  }
   if (kind !== 'javascript' && kind !== 'python' && kind !== 'drpy' && !isFormat(kind) && !isEndpoint(kind)) {
     throw new Error('不支持的扩展类型 ' + rawKind);
   }
@@ -89,8 +103,31 @@ export async function fetchAdapterPack(source: string) {
 
 export async function prepareAdapterPack(pack: AdapterPack): Promise<AdapterPack> {
   const rules: Rule[] = [];
+  const bundles = new Map<string, { revision: string; sites: Set<string> }>();
   let total = 0;
   for (const rule of pack.rules) {
+    if (rule.kind === 'catpaw') {
+      const sourceOrigin = rule.sourceOrigin!;
+      const bundleKey = JSON.stringify([rule.scriptUrl, sourceOrigin]);
+      let bundle = bundles.get(bundleKey);
+      if (!bundle) {
+        const config = object(await invokeCatPaw(rule.scriptUrl, sourceOrigin, { operation: 'config' }));
+        const revision = catPawBundleRevision(config.marcoBundleRevision);
+        const video = object(config.video);
+        if (!revision || !Array.isArray(video.sites)) throw new Error('CatPawOpen 未返回可验证的节目配置。');
+        const sites = new Set<string>();
+        for (const entry of video.sites) {
+          if (!entry || typeof entry !== 'object' || Number(entry.type) !== 3) continue;
+          const site = catPawSitePath(entry.api);
+          if (site) sites.add(site);
+        }
+        bundle = { revision, sites };
+        bundles.set(bundleKey, bundle);
+      }
+      if (!bundle.sites.has(rule.catPawSite!)) throw new Error('CatPawOpen 未声明扩展指定的点播站点。规则 ' + rule.id);
+      rules.push({ ...rule, catPawRevision: bundle.revision });
+      continue;
+    }
     if (isEndpoint(rule.kind)) { rules.push(rule); continue; }
     const file = rule.inlineScript ? { script: rule.inlineScript, url: new URL(rule.scriptUrl) }
       : await downloadSpiderScript(new URL(rule.scriptUrl), rule.headers, rule.id, 2 * MB);
@@ -114,11 +151,17 @@ export function matchAdapterRule(pack: AdapterPack, source: MovieSourceRecord) {
   if (source.api_kind !== 'csp-plugin') return;
   const api = source.api.trim().toLowerCase();
   return pack.rules.find(rule => {
+    if (rule.kind === 'catpaw' && (source.subscription_config_origin_url !== rule.sourceOrigin ||
+        (rule.siteKey && source.site_key !== rule.siteKey))) return false;
     if (rule.apis.some(p => p.endsWith('*') ? api.startsWith(p.slice(0,-1)) : api === p)) return true;
     if (!rule.namePattern) return false;
     return source.name.toLowerCase().includes(rule.namePattern.toLowerCase()) ||
       nameExpression(rule.namePattern)?.test(source.name.slice(0, 200));
   });
+}
+
+export function hasUnavailableCatPawPack(source: MovieSourceRecord, packs: AdapterPack[]): boolean {
+  return !catPawRuntimeAvailable() && packs.some(pack => pack.enabled && matchAdapterRule(pack, source)?.kind === 'catpaw');
 }
 
 const ruleConfigs = new WeakMap<Rule, { text: string; data: ReturnType<typeof parseDataRule> }>();
@@ -138,6 +181,15 @@ export function packSource(source: MovieSourceRecord, packs: AdapterPack[]) {
     const rule = matchAdapterRule(pack, source);
     if (!rule) continue;
     const raw = {headers:rule.headers,t4Mode:rule.t4Mode,packId:pack.id,ruleId:rule.id,installed:pack.updatedAt};
+    if (rule.kind === 'catpaw') {
+      if (!rule.catPawRevision || !rule.catPawSite || !catPawRuntimeAvailable()) continue;
+      return {
+        ...source, api: rule.scriptUrl, api_kind: 'catpaw', site_type: 3, ext_json: null,
+        subscription_parse_services_json: null,
+        raw_json: JSON.stringify({ ...raw, catPawOpen: rule.catPawSite, catPawRevision: rule.catPawRevision }),
+        adapter_pack_name: pack.name,
+      } satisfies MovieSourceRecord;
+    }
     if (isFormat(rule.kind) || isEndpoint(rule.kind)) {
       const config = storedRuleConfig(rule);
       const mapped = dataSource(source,rule.kind,rule.scriptUrl,config,raw);
@@ -145,13 +197,14 @@ export function packSource(source: MovieSourceRecord, packs: AdapterPack[]) {
       return { ...mapped, adapter_pack_name:pack.name };
     }
     const ext = rule.extOverride === undefined ? source.ext_json : JSON.stringify(rule.extOverride);
+    const attachments = rule.extOverride === undefined ? readZipExtAssets(source) : undefined;
     return {
       ...source,
       api: rule.scriptUrl,
       api_kind: rule.kind,
       site_type: 3,
       ext_json: ext,
-      raw_json: JSON.stringify(raw),
+      raw_json: JSON.stringify({ ...raw, marcoPackageExt: attachments }),
       local_script_text: rule.inlineScript,
       adapter_pack_name: pack.name,
     } satisfies MovieSourceRecord;

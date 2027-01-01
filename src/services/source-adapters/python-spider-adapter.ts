@@ -1,3 +1,6 @@
+import { checkSourceOperation, operationTimeout, sourceOperation } from '../source-operation';
+import { zipScriptFiles, zipScriptTextPath } from './zip-script-modules';
+import { readZipExtAssets } from './zip-ext';
 import { resolveVodPayload } from './vod-playback-resolver';
 import { pythonHtml } from './python-html';
 import { readMovieAliases, readMovieFields } from '../movie-identity';
@@ -117,7 +120,7 @@ async function loadScript(source: MovieSourceRecord): Promise<string> {
   const scriptUrl = await resolveSourceScriptUrl({ ...source, api: path });
   const { script, url } = source.local_script_text
     ? { script: source.local_script_text, url: scriptUrl }
-    : await downloadSpiderScript(scriptUrl, requestHeaders(source), 'Python Spider', SCRIPT_MAX_SIZE, SCRIPT_DOWNLOAD_TIMEOUT_MS);
+    : await downloadSpiderScript(scriptUrl, requestHeaders(source), 'Python Spider', SCRIPT_MAX_SIZE, operationTimeout(source, SCRIPT_DOWNLOAD_TIMEOUT_MS), sourceOperation(source)?.signal);
   scriptUrlCache.set(source, url);
   scriptCache.set(source, { api: source.api, extJson: source.ext_json, expiresAt: Date.now() + SCRIPT_CACHE_TTL_MS, script, url });
   return script;
@@ -141,7 +144,272 @@ import email.utils as _email_utils
 import datetime as _datetime
 
 _marco_modules = {key: sys.modules.get(key) for key in ('requests', 'requests.exceptions', 'requests.adapters', 'requests.sessions', 'requests.cookies', 'requests.utils', 'requests.models', 'urllib3', 'base', 'base.spider', 'utils')}
+_marco_zip_finder = None
+_marco_zip_files = {}
+_marco_zip_ext = {}
+_marco_zip_loaded = set()
+
+def __marco_install_zip(entry):
+    import importlib.util, io, posixpath
+    global _marco_zip_finder
+    directory = entry.rpartition('/')[0]
+    roots = [directory + '/', ''] if directory else ['']
+    prefixes = roots + [prefix + folder for prefix in roots for folder in ('vendor/', 'lib/')]
+
+    def zip_read(file, base):
+        path = str(file)
+        text = _marco_zip_ext.get(path)
+        if text is None:
+            if path.startswith('zip:/'):
+                path = path[5:]
+            elif not path.startswith('/') and ':' not in path:
+                path = posixpath.join(base, path)
+            else:
+                raise FileNotFoundError(path)
+            text = _marco_zip_files.get(posixpath.normpath(path))
+        if text is None: raise FileNotFoundError(str(file))
+        return text.encode('utf-8')
+
+    def open_from(base):
+        def zip_open(file, mode='r', buffering=-1, encoding=None, errors=None, newline=None):
+            if mode not in ('r', 'rt', 'rb'): raise PermissionError('ZIP files are read-only')
+            data = io.BytesIO(zip_read(file, base))
+            return data if mode == 'rb' else io.TextIOWrapper(data, encoding=encoding or 'utf-8', errors=errors, newline=newline)
+        return zip_open
+
+    class ZipResource:
+        def __init__(self, path): self.path = path
+        @property
+        def name(self): return self.path.rpartition('/')[2]
+        def is_file(self): return self.path in _marco_zip_files
+        def is_dir(self):
+            prefix = self.path + '/' if self.path else ''
+            return any(key.startswith(prefix) for key in _marco_zip_files)
+        def iterdir(self):
+            if not self.is_dir(): raise NotADirectoryError(self.path)
+            prefix = self.path + '/' if self.path else ''
+            names = {key[len(prefix):].split('/', 1)[0] for key in _marco_zip_files if key.startswith(prefix)}
+            return iter(self.joinpath(name) for name in sorted(names))
+        def joinpath(self, *names):
+            parts = [part for name in names for part in str(name).split('/')]
+            if any(part in ('', '.', '..') or '\\' in part for part in parts):
+                raise ValueError('Invalid ZIP resource path')
+            return ZipResource('/'.join(filter(None, [self.path, *parts])))
+        def __truediv__(self, name): return self.joinpath(name)
+        def open(self, mode='r', *args, **kwargs):
+            return open_from('')('zip:/' + self.path, mode, *args, **kwargs)
+        def read_bytes(self):
+            with self.open('rb') as stream: return stream.read()
+        def read_text(self, encoding=None, errors=None):
+            with self.open('r', encoding=encoding, errors=errors) as stream: return stream.read()
+
+    class ZipResources:
+        def __init__(self, folder): self.folder = folder
+        def resource_path(self, name): raise FileNotFoundError(name)
+        def is_resource(self, name):
+            return name not in ('.', '..') and '/' not in name and self.folder + name in _marco_zip_files
+        def open_resource(self, name):
+            if not self.is_resource(name): raise FileNotFoundError(name)
+            return io.BytesIO(_marco_zip_files[self.folder + name].encode('utf-8'))
+        def contents(self):
+            return sorted({key[len(self.folder):].split('/', 1)[0] for key in _marco_zip_files if key.startswith(self.folder)})
+        def files(self): return ZipResource(self.folder.rstrip('/'))
+
+    globals()['open'] = open_from(directory)
+    class Loader:
+        def __init__(self, path): self.path = path
+        def create_module(self, spec): return None
+        def get_data(self, path): return zip_read(path.replace('\\', '/'), self.path.rpartition('/')[0])
+        def get_resource_reader(self, fullname):
+            folder = self.path if self.path.endswith('/') else self.path.rpartition('/')[0]
+            return ZipResources(folder.rstrip('/') + '/' if folder else '')
+        def exec_module(self, module):
+            _marco_zip_loaded.add(module.__name__)
+            module.open = open_from(self.path.rpartition('/')[0])
+            module.__file__ = 'zip:/' + self.path
+            if self.path in _marco_zip_files:
+                exec(compile(_marco_zip_files[self.path], module.__file__, 'exec'), module.__dict__)
+
+    def distribution_name(name):
+        import re
+        return re.sub(r'[-_.]+', '-', name).lower()
+
+    class Finder:
+        def find_distributions(self, context=None):
+            from importlib.metadata import Distribution
+
+            class ZipDistribution(Distribution):
+                def __init__(self, folder): self.folder = folder
+                def read_text(self, filename):
+                    if '/' in filename or filename in ('.', '..'): return None
+                    return _marco_zip_files.get(self.folder + '/' + filename)
+                def locate_file(self, path):
+                    root = ZipResource(self.folder.rpartition('/')[0])
+                    name = str(path).replace('\\', '/')
+                    return root if name in ('', '.') else root.joinpath(name)
+
+            requested = getattr(context, 'name', None)
+            for key in _marco_zip_files:
+                if not key.endswith('.dist-info/METADATA'): continue
+                folder = key.rsplit('/', 1)[0]
+                parent, separator, _ = folder.rpartition('/')
+                if parent + separator not in prefixes: continue
+                dist = ZipDistribution(folder)
+                name = dist.metadata.get('Name')
+                if name and (requested is None or distribution_name(requested) == distribution_name(name)):
+                    yield dist
+
+        def find_spec(self, fullname, path=None, target=None):
+            base = fullname.replace('.', '/')
+            if path is not None:
+                local = [p[5:].rstrip('/') for p in path if isinstance(p, str) and p.startswith('zip:/')]
+                tail = fullname.rsplit('.', 1)[-1]
+                candidates = [(prefix + '/' if prefix else '') + tail for prefix in local]
+            elif base == '_marco_zip':
+                candidates = ['']
+            else:
+                candidates = [prefix + base for prefix in prefixes]
+
+            def package(folder, init):
+                spec = importlib.util.spec_from_loader(fullname, Loader(init), is_package=True)
+                spec.submodule_search_locations = ['zip:/' + folder.rstrip('/')]
+                return spec
+
+            namespaces = []
+            for name in candidates:
+                folder = name + '/' if name else ''
+                init = folder + '__init__.py'
+                if init in _marco_zip_files:
+                    return package(folder, init)
+                if name + '.py' in _marco_zip_files:
+                    return importlib.util.spec_from_loader(fullname, Loader(name + '.py'), is_package=False)
+                if any(key.startswith(folder) for key in _marco_zip_files):
+                    namespaces.append(folder)
+            if namespaces:
+                spec = package(namespaces[0], namespaces[0])
+                spec.submodule_search_locations = ['zip:/' + folder.rstrip('/') for folder in namespaces]
+                return spec
+            return None
+
+    _marco_zip_finder = Finder()
+    sys.meta_path.insert(0, _marco_zip_finder)
+    globals()['__package__'] = '_marco_zip' + ('.' + directory.replace('/', '.') if directory else '')
+
+
+_marco_remote_finder = None
+_marco_remote_loaded = set()
+
+def __marco_install_remote(entry):
+    import importlib.util
+    global _marco_remote_finder
+    if _marco_remote_finder is not None or _marco_zip_finder is not None: return
+
+    def checked_url(value, parent=None):
+        url = _urlparse.urljoin(parent or '', value)
+        parts = _urlparse.urlsplit(url)
+        if (parts.scheme not in ('http', 'https') or not parts.hostname or
+                parts.username is not None or parts.password is not None or
+                parts.hostname.lower() == 'local-spider.invalid'):
+            raise ImportError('Invalid remote Python dependency URL')
+        if parent and _urlparse.urlsplit(parent).scheme == 'https' and parts.scheme != 'https':
+            raise ImportError('Insecure remote Python dependency redirect')
+        return _urlparse.urlunsplit(parts._replace(fragment=''))
+
+    class Redirect(_urlrequest.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return super().redirect_request(req, fp, code, msg, headers,
+                                            checked_url(newurl, req.full_url))
+
+    entry = checked_url(entry)
+    root = _urlparse.urljoin(entry, './')
+    handlers = [Redirect()]
+    context = _marco_ssl_context()
+    if context is not None: handlers.append(_urlrequest.HTTPSHandler(context=context))
+    opener = _urlrequest.build_opener(*handlers)
+    headers = {'Accept': 'text/x-python, text/plain, application/octet-stream, */*'}
+    headers.update({str(k): str(v) for k, v in __marco_default_headers.items()
+                    if str(k).lower() in ('accept', 'accept-language', 'user-agent')})
+    cache = {}
+    attempts = 0
+    loaded = 0
+    total = 0
+
+    def fetch(address):
+        nonlocal attempts, loaded, total
+        address = checked_url(address)
+        if address in cache: return cache[address]
+        attempts += 1
+        if attempts > 96: raise ImportError('Remote Python dependency request limit reached')
+        request = _urlrequest.Request(address, headers=headers, method='GET')
+        try:
+            with opener.open(request, timeout=_marco_bounded_http_timeout(5)) as response:
+                final = checked_url(response.geturl(), address)
+                if final in cache:
+                    cache[address] = cache[final]
+                    return cache[final]
+                if response.status != 200: raise ImportError('Remote Python dependency HTTP %s' % response.status)
+                data = response.read(2 * 1024 * 1024 + 1)
+        except _urlerror.HTTPError as error:
+            code = error.code
+            error.close()
+            if code in (404, 410):
+                cache[address] = None
+                return None
+            raise ImportError('Remote Python dependency HTTP %s' % code) from error
+        except (OSError, _urlerror.URLError) as error:
+            raise ImportError('Remote Python dependency request failed: %s' % address) from error
+        total += len(data)
+        if len(data) > 2 * 1024 * 1024 or total > 8 * 1024 * 1024:
+            raise ImportError('Remote Python dependency size limit reached')
+        if not data.strip() or data.lstrip().startswith(b'<'):
+            raise ImportError('Remote Python dependency is empty or HTML')
+        loaded += 1
+        if loaded > 48: raise ImportError('Remote Python dependency module limit reached')
+        result = (final, data)
+        cache[address] = cache[final] = result
+        return result
+
+    class Loader:
+        def __init__(self, url, data): self.url, self.data = url, data
+        def create_module(self, spec): return None
+        def exec_module(self, module):
+            _marco_remote_loaded.add(module.__name__)
+            module.__file__ = self.url
+            if self.data is not None:
+                exec(compile(self.data, self.url, 'exec'), module.__dict__)
+
+    class Finder:
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname == '_marco_remote':
+                spec = importlib.util.spec_from_loader(fullname, Loader(root, None), is_package=True)
+                spec.submodule_search_locations = [root]
+                return spec
+            # Do not fetch missing platform-specific standard library modules from a source.
+            if path is None and fullname in getattr(sys, 'stdlib_module_names', ()): return None
+            tail = fullname.rsplit('.', 1)[-1]
+            if not tail.isidentifier(): return None
+            bases = [root] if path is None else [
+                item for item in path if isinstance(item, str) and
+                _urlparse.urlsplit(item).scheme in ('http', 'https')]
+            for base in bases:
+                for suffix, package in (('/__init__.py', True), ('.py', False)):
+                    result = fetch(checked_url(tail + suffix, base))
+                    if result is None: continue
+                    final, data = result
+                    spec = importlib.util.spec_from_loader(fullname, Loader(final, data), is_package=package)
+                    if package: spec.submodule_search_locations = [_urlparse.urljoin(final, './')]
+                    return spec
+            return None
+
+    # Built-in and installed packages retain precedence. The fallback is session-local.
+    _marco_remote_finder = Finder()
+    sys.meta_path.append(_marco_remote_finder)
+    globals()['__package__'] = '_marco_remote'
+
 def __marco_restore_modules():
+    if _marco_zip_finder in sys.meta_path: sys.meta_path.remove(_marco_zip_finder)
+    if _marco_remote_finder in sys.meta_path: sys.meta_path.remove(_marco_remote_finder)
+    for key in _marco_zip_loaded | _marco_remote_loaded: sys.modules.pop(key, None)
     for key, previous in _marco_modules.items():
         if previous is None: sys.modules.pop(key, None)
         else: sys.modules[key] = previous
@@ -215,11 +483,25 @@ class _MarcoFetchedText(str):
     @encoding.setter
     def encoding(self,value): self._response.encoding = value
 
+def _marco_bounded_http_timeout(requested):
+    deadline = globals().get('__marco_operation_deadline')
+    limit = min(max(float(requested or 12), 0.1), 20)
+    if deadline is None: return limit
+    remaining = deadline - time.monotonic()
+    if remaining <= 0: raise _MarcoTimeout('Python operation timeout')
+    return min(limit, max(0.05, remaining))
+
 def _marco_ssl_context():
     bundle = os.path.join(os.path.dirname(sys.prefix), 'marco-media-ca.crt')
     return _ssl.create_default_context(cafile=bundle) if os.path.isfile(bundle) else None
 
 def _marco_http_request(method, url, params=None, data=None, json_data=None, headers=None, timeout=12, verify=True, **kwargs):
+    if str(url).startswith('https://local-spider.invalid/__ext__/'):
+        content = _marco_zip_ext.get(str(url))
+        verb = str(method).upper()
+        code = 405 if verb not in ('GET', 'HEAD') else 404 if content is None else 200
+        return _MarcoResponse(content if code == 200 and verb == 'GET' else '', code,
+                              {'Content-Type': 'text/plain; charset=utf-8'}, str(url))
     parts = _urlparse.urlsplit(str(url))
     if parts.scheme not in ('http','https') or not parts.hostname or parts.username or parts.password:
         raise _MarcoInvalidURL('Only HTTP(S) addresses without embedded credentials are supported')
@@ -255,7 +537,7 @@ def _marco_http_request(method, url, params=None, data=None, json_data=None, hea
     req = _urlrequest.Request(str(url), data=body, headers=request_headers, method=str(method).upper())
     context = _marco_ssl_context() if parts.scheme == 'https' else None
     try:
-        with _urlrequest.urlopen(req, timeout=min(max(float(timeout or 12), 1), 20), context=context) as response:
+        with _urlrequest.urlopen(req, timeout=_marco_bounded_http_timeout(timeout), context=context) as response:
             response_body = response.read(12 * 1024 * 1024 + 1)
             if len(response_body) > 12 * 1024 * 1024: raise ValueError('HTTP response exceeds 12 MiB')
             return _MarcoResponse(response_body, response.status, dict(response.headers.items()), response.geturl())
@@ -459,6 +741,8 @@ def __marco_load_script(source_text, filename, ext_value):
     global __marco_spider
     namespace = globals()
     namespace['__file__'] = filename
+    if _urlparse.urlsplit(filename).scheme in ('http', 'https') and _urlparse.urlsplit(filename).hostname != 'local-spider.invalid':
+        __marco_install_remote(filename)
     namespace.setdefault('__name__', '__main__')
     exec(compile(source_text, filename, 'exec'), namespace, namespace)
     candidate = namespace.get('spider')
@@ -534,37 +818,65 @@ async function withSpider<T>(
   action: (call: (names: string[], args: unknown[]) => Promise<unknown>) => Promise<T>,
 ): Promise<T> {
   const run = pythonQueue.then(async () => {
+    checkSourceOperation(source);
     const script = await loadScript(source);
+    checkSourceOperation(source);
     const scriptUrl = scriptUrlCache.get(source) ?? await resolveSourceScriptUrl({ ...source, api: pythonScriptPath(source) });
     const sessionId = await createCPythonSession();
+    const evaluate = async (id: string, code: string, timeout: number) => {
+      const budget = operationTimeout(source, timeout, 100);
+      const prefix = 'import time as _marco_clock\n__marco_operation_deadline = _marco_clock.monotonic() + ' + (budget / 1000) + '\n';
+      const output = await evaluateCPython(id, sourceOperation(source) ? prefix + code : code, budget);
+      checkSourceOperation(source);
+      return output;
+    };
     try {
-      const bootstrapOutput = await evaluateCPython(sessionId, PYTHON_COMPATIBILITY_BOOTSTRAP + pythonHtml, SCRIPT_TIMEOUT_MS);
+      const bootstrapOutput = await evaluate(sessionId, PYTHON_COMPATIBILITY_BOOTSTRAP + pythonHtml, SCRIPT_TIMEOUT_MS);
       if (bootstrapOutput.trim()) throw new Error(`CPython 初始化输出异常：${bootstrapOutput.slice(-500)}`);
-      await evaluateCPython(
+      await evaluate(
         sessionId,
         `__marco_set_default_headers(json.loads(${pyString(JSON.stringify(configuredHeaders(source)))}))`,
         SCRIPT_TIMEOUT_MS,
       );
 
-      await evaluateCPython(sessionId,
+      await evaluate(sessionId,
         `__marco_restore_local(json.loads(${pyString(JSON.stringify(localCache.get(source) ?? {}))}))`,
         SCRIPT_TIMEOUT_MS,
       );
+      const files = await zipScriptFiles(source);
+      if (files && source.local_script_path) {
+        for (const [path, text] of Object.entries(files)) {
+          if (!zipScriptTextPath.test(path) || /\.(?:m?js|cjs)$/i.test(path)) continue;
+          const key = pyString(path);
+          await evaluate(sessionId, `_marco_zip_files[${key}] = ''`, SCRIPT_TIMEOUT_MS);
+          for (let offset = 0; offset < text.length; offset += 64 * 1024) {
+            await evaluate(sessionId, `_marco_zip_files[${key}] += ${pyString(text.slice(offset, offset + 64 * 1024))}`, SCRIPT_TIMEOUT_MS);
+          }
+        }
+        await evaluate(sessionId, `__marco_install_zip(${pyString(source.local_script_path)})`, SCRIPT_TIMEOUT_MS);
+      }
       const extValue = getPythonSpiderExtension(source);
-      const loadCode = `__marco_load_script(${pyString(script)}, ${pyString(scriptUrl.toString())}, ${pyString(extValue)})`;
-      await evaluateCPython(sessionId, loadCode, SCRIPT_TIMEOUT_MS).catch(error => {
+      for (const [url, body] of Object.entries(readZipExtAssets(source))) {
+        const key = pyString(url);
+        await evaluate(sessionId, `_marco_zip_ext[${key}] = ''`, SCRIPT_TIMEOUT_MS);
+        for (let start = 0; start < body.length; start += 64 * 1024) {
+          await evaluate(sessionId, `_marco_zip_ext[${key}] += ${pyString(body.slice(start, start + 64 * 1024))}`, SCRIPT_TIMEOUT_MS);
+        }
+      }
+      const loadCode = `__marco_load_script(${pyString(script)}, ${pyString(files && source.local_script_path ? "zip:/" + source.local_script_path : scriptUrl.toString())}, ${pyString(extValue)})`;
+      await evaluate(sessionId, loadCode, SCRIPT_TIMEOUT_MS).catch(error => {
         scriptCache.delete(source);
         throw error;
       });
 
       const call = async (names: string[], args: unknown[]) => {
         const code = `print(${pyString(RESULT_MARKER)} + __marco_call(json.loads(${pyString(JSON.stringify(names))}), json.loads(${pyString(JSON.stringify(args))})))`;
-        const output = await evaluateCPython(sessionId, code, SCRIPT_TIMEOUT_MS);
+        const output = await evaluate(sessionId, code, SCRIPT_TIMEOUT_MS);
         return normalizeResult(parseRuntimeOutput(output));
       };
       const result = await action(call);
       try {
-        const snapshot = await evaluateCPython(sessionId,
+        const snapshot = await evaluate(sessionId,
           `print(${pyString(RESULT_MARKER)} + __marco_export_local())`, 1_000);
         const data = parseRuntimeOutput(snapshot);
         if (isRecord(data) && Object.keys(data).length <= 64 && JSON.stringify(data).length <= 65536) {
@@ -575,7 +887,7 @@ async function withSpider<T>(
       } catch { /* Cache failure must not invalidate the successful operation. */ }
       return result;
     } finally {
-      try { await evaluateCPython(sessionId, '__marco_destroy()', 5_000); } catch { /* cleanup must not hide the Spider result */ }
+      try { if (!sourceOperation(source)?.signal.aborted) await evaluateCPython(sessionId, '__marco_destroy()', 5_000); } catch { /* cleanup must not hide the Spider result */ }
       try { await evaluateCPython(sessionId, '__marco_restore_modules()', 5_000); } catch { /* bootstrap may have failed */ }
       await destroyCPythonSession(sessionId);
     }
@@ -762,7 +1074,8 @@ export const pythonSpiderAdapter: MovieSourceAdapter = {
     };
   },
   async getPlayback(source, episode): Promise<PlaybackResult> {
-    const result = await withSpider(source, (call) => call(['playerContent', 'player'], [episode.lineName ?? episode.lineId ?? '', episode.url, []]));
+    const result = await withSpider(source, (call) =>
+      call(['playerContent', 'player', 'play'], [episode.lineName ?? episode.lineId ?? '', episode.url, []]));
     if (typeof result === 'string') {
       let url: URL;
       try {

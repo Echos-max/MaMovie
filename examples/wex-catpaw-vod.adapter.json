@@ -1,0 +1,184 @@
+{
+  "schema": "marco-adapter-pack-v1",
+  "id": "wex-catpaw-vod",
+  "name": "王二小 CatPawOpen 长剧源映射",
+  "version": "1.0.0",
+  "rules": [
+    {
+      "id": "guazi",
+      "kind": "catpaw",
+      "matchApis": [
+        "csp_WexAiGuaZiGuard"
+      ],
+      "matchSiteKey": "WexAiGuaZi",
+      "sourceOrigin": "https://9280.kstore.vip/newwex.json",
+      "scriptUrl": "https://9280.kstore.vip/cat/index.js.md5",
+      "catPawSite": "/spider/guazi/3"
+    },
+    {
+      "id": "gulu",
+      "kind": "catpaw",
+      "matchApis": [
+        "csp_WexAiGuLuGuard"
+      ],
+      "matchSiteKey": "WexAiGuLu",
+      "sourceOrigin": "https://9280.kstore.vip/newwex.json",
+      "scriptUrl": "https://9280.kstore.vip/cat/index.js.md5",
+      "catPawSite": "/spider/gulu/3"
+    },
+    {
+      "id": "wexDuBoKu",
+      "kind": "catpaw",
+      "matchApis": [
+        "csp_WexAiDuBoKuGuard"
+      ],
+      "matchSiteKey": "WexAiDuBoKu",
+      "sourceOrigin": "https://9280.kstore.vip/newwex.json",
+      "scriptUrl": "https://9280.kstore.vip/cat/index.js.md5",
+      "catPawSite": "/spider/wexDuBoKu/3"
+    },
+    {
+      "id": "wexYueYue",
+      "kind": "catpaw",
+      "matchApis": [
+        "csp_WexAiYueYueGuard"
+      ],
+      "matchSiteKey": "WexAiYueYue",
+      "sourceOrigin": "https://9280.kstore.vip/newwex.json",
+      "scriptUrl": "https://9280.kstore.vip/cat/index.js.md5",
+      "catPawSite": "/spider/wexYueYue/3"
+    },
+    {
+      "id": "wencai",
+      "kind": "catpaw",
+      "matchApis": [
+        "csp_WexAiWenCaiGuard"
+      ],
+      "matchSiteKey": "WexAiWenCai",
+      "sourceOrigin": "https://9280.kstore.vip/newwex.json",
+      "scriptUrl": "https://9280.kstore.vip/cat/index.js.md5",
+      "catPawSite": "/spider/wencai/3"
+    },
+    {
+      "id": "pingguo",
+      "kind": "catpaw",
+      "matchApis": [
+        "csp_WexAiPingGuoGuard"
+      ],
+      "matchSiteKey": "WexAiPingGuo",
+      "sourceOrigin": "https://9280.kstore.vip/newwex.json",
+      "scriptUrl": "https://9280.kstore.vip/cat/index.js.md5",
+      "catPawSite": "/spider/pingguo/3"
+    },
+    {
+      "id": "juzhi",
+      "kind": "catpaw",
+      "matchApis": [
+        "csp_WexAiJuZhiGuard"
+      ],
+      "matchSiteKey": "WexAiJuZhi",
+      "sourceOrigin": "https://9280.kstore.vip/newwex.json",
+      "scriptUrl": "https://9280.kstore.vip/cat/index.js.md5",
+      "catPawSite": "/spider/juzhi/3"
+    },
+    {
+      "id": "juxiafan",
+      "kind": "catpaw",
+      "matchApis": [
+        "csp_WexAiJuXiaFanGuard"
+      ],
+      "matchSiteKey": "下饭",
+      "sourceOrigin": "https://9280.kstore.vip/newwex.json",
+      "scriptUrl": "https://9280.kstore.vip/cat/index.js.md5",
+      "catPawSite": "/spider/juxiafan/3"
+    },
+    {
+      "id": "appv7fenzhu",
+      "kind": "catpaw",
+      "matchApis": [
+        "csp_WexAppV7Guard"
+      ],
+      "matchSiteKey": "AppV7 | 粉猪追剧",
+      "sourceOrigin": "https://9280.kstore.vip/newwex.json",
+      "scriptUrl": "https://9280.kstore.vip/cat/index.js.md5",
+      "catPawSite": "/spider/appv7fenzhu/3"
+    },
+    {
+      "id": "appv7zhuijudaren",
+      "kind": "catpaw",
+      "matchApis": [
+        "csp_WexAppV7Guard"
+      ],
+      "matchSiteKey": "AppV7 | 追剧达人",
+      "sourceOrigin": "https://9280.kstore.vip/newwex.json",
+      "scriptUrl": "https://9280.kstore.vip/cat/index.js.md5",
+      "catPawSite": "/spider/appv7zhuijudaren/3"
+    },
+    {
+      "id": "appv7xiaoyouzi",
+      "kind": "catpaw",
+      "matchApis": [
+        "csp_WexAppV7Guard"
+      ],
+      "matchSiteKey": "AppV7 | 小柚子",
+      "sourceOrigin": "https://9280.kstore.vip/newwex.json",
+      "scriptUrl": "https://9280.kstore.vip/cat/index.js.md5",
+      "catPawSite": "/spider/appv7xiaoyouzi/3"
+    },
+    {
+      "id": "appv7mengtaiqi",
+      "kind": "catpaw",
+      "matchApis": [
+        "csp_WexAppV7Guard"
+      ],
+      "matchSiteKey": "AppV7 | 蒙太奇",
+      "sourceOrigin": "https://9280.kstore.vip/newwex.json",
+      "scriptUrl": "https://9280.kstore.vip/cat/index.js.md5",
+      "catPawSite": "/spider/appv7mengtaiqi/3"
+    },
+    {
+      "id": "appv7xiaohuangren",
+      "kind": "catpaw",
+      "matchApis": [
+        "csp_WexAppV7Guard"
+      ],
+      "matchSiteKey": "AppV7 | 小黄人",
+      "sourceOrigin": "https://9280.kstore.vip/newwex.json",
+      "scriptUrl": "https://9280.kstore.vip/cat/index.js.md5",
+      "catPawSite": "/spider/appv7xiaohuangren/3"
+    },
+    {
+      "id": "rebo",
+      "kind": "catpaw",
+      "matchApis": [
+        "csp_WexAiReBoGuard"
+      ],
+      "matchSiteKey": "WexAiReBo",
+      "sourceOrigin": "https://9280.kstore.vip/newwex.json",
+      "scriptUrl": "https://9280.kstore.vip/cat/index.js.md5",
+      "catPawSite": "/spider/rebo/3"
+    },
+    {
+      "id": "bobo",
+      "kind": "catpaw",
+      "matchApis": [
+        "csp_WexAiBoBoGuard"
+      ],
+      "matchSiteKey": "WexAiBoBo",
+      "sourceOrigin": "https://9280.kstore.vip/newwex.json",
+      "scriptUrl": "https://9280.kstore.vip/cat/index.js.md5",
+      "catPawSite": "/spider/bobo/3"
+    },
+    {
+      "id": "ikanbot",
+      "kind": "catpaw",
+      "matchApis": [
+        "csp_WexAiIkanBotGuard"
+      ],
+      "matchSiteKey": "WexAiIkanBot",
+      "sourceOrigin": "https://9280.kstore.vip/newwex.json",
+      "scriptUrl": "https://9280.kstore.vip/cat/index.js.md5",
+      "catPawSite": "/spider/ikanbot/3"
+    }
+  ]
+}

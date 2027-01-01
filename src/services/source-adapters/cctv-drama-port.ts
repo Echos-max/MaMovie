@@ -1,3 +1,5 @@
+import { sourceRequestBudget } from '../source-operation';
+import { readBoundedSourceText } from '../source-response';
 import { parse } from 'node-html-parser';
 import type { MovieEpisode, MovieFilterDefinition, MovieItem, MovieQuery } from '../../types/source-adapter';
 import type { MovieSourceRecord } from '../../types/subscription';
@@ -40,18 +42,16 @@ function poster(value: string | undefined) {
   }
 }
 
-async function fetchText(url: URL, referer?: string) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12_000);
+async function fetchText(url: URL, referer: string | undefined, source: MovieSourceRecord) {
+  const { controller, dispose } = sourceRequestBudget(source, 12_000);
   try {
     const response = await fetch(url.href, { signal: controller.signal, headers: referer ? { Referer: referer } : undefined });
     if (!response.ok) throw new Error(`央视网 HTTP ${response.status}`);
     if (response.url && new URL(response.url).origin !== url.origin) throw new Error('央视网请求跳转到了其他域名。');
-    const text = await response.text();
-    if (text.length > 2 * 1024 * 1024) throw new Error('央视网响应超过大小限制。');
+    const text = await readBoundedSourceText(response, 2 * 1024 * 1024, '央视网响应超过大小限制。');
     return text;
   } finally {
-    clearTimeout(timeout);
+    dispose();
   }
 }
 
@@ -74,7 +74,7 @@ function readSeriesCard(
 async function getDirectory(source: MovieSourceRecord): Promise<CctvSection[]> {
   const cached = directoryCache.get(source);
   if (cached) return cached;
-  const doc = parse(await fetchText(new URL(cctvDramaUrl)));
+  const doc = parse(await fetchText(new URL(cctvDramaUrl), undefined, source));
   const sections = doc.querySelectorAll('.md_day160114').flatMap(section => {
     const name = section.querySelector('.md_hd .mh_title')?.text.trim() ?? '';
     if (!name || /纪录片|动画片/.test(name)) return [];
@@ -96,7 +96,7 @@ async function getDirectory(source: MovieSourceRecord): Promise<CctvSection[]> {
 async function getDramaRanking(source: MovieSourceRecord) {
   const cached = rankingCache.get(source);
   if (cached && cached.expiresAt > Date.now()) return cached.items;
-  const doc = parse(await fetchText(new URL('/rankings/', origin)));
+  const doc = parse(await fetchText(new URL('/rankings/', origin), undefined, source));
   const section = doc.querySelectorAll('.md').find(element =>
     element.querySelector('.md_hd')?.text.replace(/\s+/g, '').startsWith('电视剧'));
   const items = section?.querySelectorAll('.jiemuguanwang18043_bangdan_con02 li').flatMap(card => {
@@ -149,10 +149,10 @@ export const cctvDramaPort: CspPortAdapter = {
     }
     return paginate([...items.values()].filter(item => item.title.toLowerCase().includes(keyword)), query);
   },
-  async getDetail(_, item) {
+  async getDetail(source, item) {
     const url = cctvPage(item.detailUrl ?? undefined, seriesPath);
     if (!url || seriesPath.exec(url.pathname)?.[1] !== item.id) throw new Error('无效的央视剧集详情。');
-    const doc = parse(await fetchText(url));
+    const doc = parse(await fetchText(url, undefined, source));
     const episodes = new Map<string, MovieEpisode>();
     for (const link of doc.querySelectorAll('a[href*="VIDE"]')) {
       const title = link.getAttribute('title')?.trim() || link.text.trim();
@@ -171,15 +171,15 @@ export const cctvDramaPort: CspPortAdapter = {
       episodes: sorted,
     };
   },
-  async getPlayback(_, episode) {
+  async getPlayback(source, episode) {
     const url = cctvPage(episode.url, episodePath);
     if (!url || episodePath.exec(url.pathname)?.[1] !== episode.id) throw new Error('无效的央视播放页。');
-    const page = await fetchText(url);
+    const page = await fetchText(url, undefined, source);
     const pid = /\b(?:guid|videoCenterId)\s*[:=]\s*["']([a-f0-9]{32})["']/i.exec(page)?.[1];
     if (!pid) throw new Error('未找到央视网站公布的视频标识。');
     const api = new URL('https://vdn.apps.cntv.cn/api/getHttpVideoInfo.do');
     api.searchParams.set('pid', pid);
-    const info = JSON.parse(await fetchText(api, url.href));
+    const info = JSON.parse(await fetchText(api, url.href, source));
     if (info?.ack !== 'yes' || String(info.public) !== '1' || String(info.play) !== '1' ||
       String(info.is_protected) !== '0' || String(info.is_preview) !== '0' || String(info.is_invalid_copyright) !== '0' ||
       typeof info.hls_url !== 'string' || !/^https:\/\//i.test(info.hls_url)) {
@@ -203,7 +203,7 @@ const libraryMenus = new SourceCache<{
 async function getLibraryMenu(source: MovieSourceRecord) {
   const cached = libraryMenus.get(source);
   if (cached) return cached;
-  const doc = parse(await fetchText(new URL(cctvLibraryUrl)));
+  const doc = parse(await fetchText(new URL(cctvLibraryUrl), undefined, source));
   function options(selector: string, attribute: string) {
     return doc.querySelectorAll(selector).flatMap(link => {
       const label = link.text.trim();
@@ -253,7 +253,7 @@ export const cctvLibraryPort: CspPortAdapter = {
         api.searchParams.set(group.id === 'genre' ? 'sc' : group.id, selected);
       }
     }
-    const response = await fetchText(api, cctvLibraryUrl);
+    const response = await fetchText(api, cctvLibraryUrl, source);
     const json = /^\s*Callback\s*\(([\s\S]*)\)\s*;?\s*$/.exec(response)?.[1];
     const data = JSON.parse(json ?? response)?.data;
     if (!Array.isArray(data?.list)) throw new Error('央视片库返回了无法识别的剧目列表。');

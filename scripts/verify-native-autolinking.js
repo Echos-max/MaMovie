@@ -9,6 +9,7 @@ const pkg = require.resolve('expo-modules-autolinking/package.json',{paths:[requ
 const cli = path.resolve(path.dirname(pkg),require(pkg).bin['expo-modules-autolinking']);
 const wanted = [
   ['marco-avplayer','MarcoAVPlayer','MarcoAVPlayerModule'],
+  ['marco-avplayer','MarcoAVPlayer','MarcoRoutePickerModule'],
   ['marco-avplayer','MarcoAVPlayer','MarcoWebMediaModule'],
   ['marco-avplayer','MarcoAVPlayer','MarcoCatPawModule'],
   ['marco-cpython','MarcoCPython','MarcoCPythonModule'],
@@ -16,6 +17,15 @@ const wanted = [
 ];
 const run = args => execFileSync(process.execPath,[cli,...args],{cwd:root,encoding:'utf8'});
 const resolved=JSON.parse(run(['resolve','--platform','apple','--json']));
+const jvm = require('./verify-jvm-inputs');
+const actualJvm = resolved.modules.some(module => module.packageName === 'marco-jvm');
+if (actualJvm || process.argv.includes('--require-jvm') || process.env.MARCO_JVM_SMOKE === '1') {
+  jvm.verifyJvm(process.env.MARCO_JVM_TARGET === 'simulator' ? 'ios-simulator' : 'ios');
+  wanted.push(['marco-jvm','MarcoJVM','MarcoJVMModule']);
+} else {
+  jvm.verifyPlaceholder();
+  console.log('OK: ordinary build uses JVM placeholder; native JVM registration requires development-jvm.');
+}
 for(const [name,pod,klass] of wanted){
   const matches=resolved.modules.filter(module=>module.packageName===name);
   assert.equal(matches.length,1,`Expected exactly one autolinked module: ${name}`);

@@ -1,5 +1,5 @@
 import type { MovieSourceRecord } from '../../types/subscription';
-import { gatewayAvailable, gatewaySettings, invokeGateway } from '../spider-gateway';
+import { gatewayAvailable, gatewaySettings, gatewayVerificationRevision, invokeGateway } from '../spider-gateway';
 import type { CspPortAdapter } from './csp-port-registry';
 
 function page(value: unknown) {
@@ -38,7 +38,7 @@ export function gatewayCspPort(source: MovieSourceRecord): CspPortAdapter | unde
   const supported = { status: 'supported' as const, reason: '由网关「' + settings.deviceName + '」处理，实际能力以调用结果为准。' };
   // Use a separate cache namespace per endpoint. No gateway token is included
   // in the source or forwarded as a playback header.
-  const record = { ...source, subscription_synced_at: (source.subscription_synced_at ?? '') + '|' + settings.baseUrl };
+  const record = { ...source, subscription_synced_at: (source.subscription_synced_at ?? '') + '|' + settings.baseUrl + '|' + gatewayVerificationRevision() };
   return {
     getCapabilities: () => ({
       catalog: supported, detail: supported, playback: supported,

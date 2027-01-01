@@ -90,7 +90,7 @@ function assertAllCapabilities(info, expectedStatus) {
 async function main() {
   const { getSourceRuntimeInfo, resolveAdapterId } = require(path.join(projectRoot, 'src/services/source-capabilities.ts'));
   const { getRegisteredSourceAdapters, registerSourceAdapter, unregisterSourceAdapter } = require(path.join(projectRoot, 'src/services/source-adapters.ts'));
-  const { getSourceCatalog, SourceAdapterError } = require(path.join(projectRoot, 'src/services/source-adapter-runtime.ts'));
+  const { getSourceCatalog, getSourcePlayback, SourceAdapterError } = require(path.join(projectRoot, 'src/services/source-adapter-runtime.ts'));
 
   // 1. The application registry includes the supported VOD adapters and the Drpy/CSP dispatchers.
   const registered = getRegisteredSourceAdapters();
@@ -160,6 +160,13 @@ async function main() {
     () => getSourceCatalog(incomplete, {}),
     (error) => error instanceof SourceAdapterError && error.code === 'CAPABILITY_UNAVAILABLE',
   );
+  unregisterSourceAdapter('external-code');
+  const state = { status:'supported', reason:null };
+  registerSourceAdapter({id:'external-code', supports:()=>true,
+    getCapabilities:()=>({catalog:state,search:state,detail:state,playback:state}),
+    getPlayback:async()=>({kind:'web-page',url:'https://example.test/watch'})});
+  assert.equal((await getSourcePlayback(incomplete,{name:'fixture'}, {allowWebPage:true})).kind,'web-page');
+  await assert.rejects(()=>getSourcePlayback(incomplete,{name:'fixture'}), /网页/);
   unregisterSourceAdapter('external-code');
 
   console.log('阶段 1 架构测试通过：9/9');

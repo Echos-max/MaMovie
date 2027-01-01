@@ -67,6 +67,16 @@ async function main() {
   const { tvboxHttpAdapter } = require(path.join(root, 'src/services/source-adapters/tvbox-http-adapter.ts'));
   const { parseTvBoxConfig } = require(path.join(root, 'src/services/subscription-parser.ts'));
 
+  const {withSourceOperation} = require('../src/services/source-operation.ts');
+  const controller = new AbortController();
+  let aborted = false;
+  global.fetch = async (_url, options) => new Promise((_, reject) => {
+    options.signal.addEventListener('abort', () => { aborted=true; reject(new Error('cancelled')); }, {once:true});
+  });
+  const pending = tvboxHttpAdapter.getCatalog(withSourceOperation(source(1,900), {signal:controller.signal}), {});
+  setTimeout(()=>controller.abort(), 5);
+  await assert.rejects(()=>pending);
+  assert.equal(aborted,true);
   // XML API categories/catalog/details use the same normalized movie model.
   global.fetch = async (input) => {
     const url = new URL(String(input));

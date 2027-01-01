@@ -1,3 +1,5 @@
+import { sourceRequestBudget } from '../source-operation';
+import { readBoundedSourceText } from '../source-response';
 import { parse, type HTMLElement } from 'node-html-parser';
 import type { MovieCategory, MovieEpisode, MovieItem } from '../../types/source-adapter';
 import type { MovieSourceRecord } from '../../types/subscription';
@@ -30,18 +32,16 @@ function parseUrl(value: unknown, sameOrigin = true): URL | null {
   }
 }
 
-async function fetchPage(url: URL): Promise<HTMLElement> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12_000);
+async function fetchPage(url: URL, source: MovieSourceRecord): Promise<HTMLElement> {
+  const { controller, dispose } = sourceRequestBudget(source, 12_000);
   try {
     const response = await fetch(url.href, { signal: controller.signal });
     if (!response.ok) throw new Error(`红果短剧 HTTP ${response.status}`);
     if (response.url && !parseUrl(response.url)) throw new Error('红果网页跳转到了其他域名。');
-    const html = await response.text();
-    if (html.length > 2 * 1024 * 1024) throw new Error('红果网页超过大小限制。');
+    const html = await readBoundedSourceText(response, 2 * 1024 * 1024, '红果网页超过大小限制。');
     return parse(html);
   } finally {
-    clearTimeout(timeout);
+    dispose();
   }
 }
 
@@ -85,7 +85,7 @@ export const hongguoPort: CspPortAdapter = {
   async getCategories(source) {
     const cached = menus.get(source);
     if (cached) return cached;
-    const doc = await fetchPage(new URL(categoryRoot, origin));
+    const doc = await fetchPage(new URL(categoryRoot, origin), source);
     const categories = new Map<string, MovieCategory>([[ranking, { id: ranking, name: '漫剧热播榜' }]]);
     for (const link of doc.querySelectorAll('a[href]')) {
       const id = link.getAttribute('href') ?? '';
@@ -104,7 +104,7 @@ export const hongguoPort: CspPortAdapter = {
     const page = Math.max(1, Math.floor(query.page || 1));
     const url = new URL(path, origin);
     if (page > 1) url.searchParams.set('page', String(page));
-    const doc = await fetchPage(url);
+    const doc = await fetchPage(url, source);
     const items = readItems(source, doc);
     const hasMore = doc.querySelectorAll('a[href]').some(link => {
       const target = parseUrl(link.getAttribute('href'));
@@ -112,9 +112,9 @@ export const hongguoPort: CspPortAdapter = {
     });
     return { items, page, hasMore: items.length > 0 && hasMore };
   },
-  async getDetail(_, item) {
+  async getDetail(source, item) {
     if (!/^\d+$/.test(item.id)) throw new Error('无效的红果剧集 ID。');
-    const page = await fetchPage(new URL(`/detail?series_id=${item.id}`, origin));
+    const page = await fetchPage(new URL(`/detail?series_id=${item.id}`, origin), source);
     const season = structuredData(page).find(node => node['@type'] === 'TVSeason');
     if (!season) throw new Error('未找到红果剧目信息。');
     const episodes = new Map<number, MovieEpisode>();
@@ -136,10 +136,10 @@ export const hongguoPort: CspPortAdapter = {
       episodes: [...episodes].sort(([left], [right]) => left - right).map(([, episode]) => episode),
     };
   },
-  async getPlayback(_, episode) {
+  async getPlayback(source, episode) {
     if (!playerPath.test(episode.url)) throw new Error('无效的红果播放页。');
     const url = new URL(episode.url, origin);
-    const page = await fetchPage(url);
+    const page = await fetchPage(url, source);
     const media = parseUrl(page.querySelector('video[src], video source[src]')?.getAttribute('src'));
     if (!media || !/^\/video\/public\/[\w/-]+\.mp4$/i.test(media.pathname)) {
       throw new Error('此集的红果网页没有公开 MP4 地址。');

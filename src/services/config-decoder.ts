@@ -172,18 +172,19 @@ function buildHuffman(lengths: number[]): Huffman {
   return { tables, maxBits };
 }
 
-function inflateRaw(data: Uint8Array): Uint8Array {
+export function inflateRaw(data: Uint8Array, limit = 8 * 1024 * 1024): Uint8Array {
   let position = 0;
   let bitBuffer = 0;
   let bitCount = 0;
-  let output = new Uint8Array(Math.max(256, data.length * 4));
+  let output = new Uint8Array(Math.min(limit, Math.max(256, data.length * 4)));
   let outputLength = 0;
 
   const ensure = (extra: number) => {
+    if (outputLength + extra > limit) throw new Error('解压内容超过大小限制。');
     if (outputLength + extra <= output.length) return;
     let capacity = output.length;
     while (capacity < outputLength + extra) capacity *= 2;
-    const next = new Uint8Array(capacity);
+    const next = new Uint8Array(Math.min(capacity, limit));
     next.set(output.subarray(0, outputLength));
     output = next;
   };

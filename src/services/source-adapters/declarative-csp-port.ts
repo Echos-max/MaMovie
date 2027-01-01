@@ -3,6 +3,7 @@ import type { MovieCategory, MovieQuery } from '../../types/source-adapter';
 import type { MovieSourceRecord } from '../../types/subscription';
 import type { CspPortAdapter } from './csp-port-registry';
 import { SourceCache } from './source-cache';
+import { sourceOperation, checkSourceOperation } from '../source-operation';
 import { sourceCategories } from './source-categories';
 import { spiderFilters } from './spider-filters';
 import { directDetail, parseRuleDetail, truth } from './declarative-detail';
@@ -13,7 +14,7 @@ import {
   type Rule,
 } from './rule-request';
 
-const caches = new SourceCache<{ time:number; data:Promise<RuleContext> }>(48);
+const caches = new SourceCache<{ time:number; data:Promise<RuleContext>; ready?:boolean }>(48);
 const menus = new SourceCache<{ time:number; list:MovieCategory[] }>(48);
 const homeKeys = ['homeUrl','home_url','主页url','主页URL','首页网址','首页链接','首页推荐链接','host'];
 const categoryKeys = ['cateUrl','分类链接','class_url_template','url'];
@@ -55,8 +56,10 @@ function expand(value: string, category: string, page: number, keyword = '', fil
 }
 
 async function contextFor(source: MovieSourceRecord) {
+  checkSourceOperation(source);
+  const scoped = !!sourceOperation(source);
   const cached = caches.get(source);
-  if (cached && Date.now() - cached.time < maxAge) return cached.data;
+  if (cached && Date.now() - cached.time < maxAge && (!scoped || cached.ready)) return cached.data;
   const data = loadRule(source).then(({rule,origin}): RuleContext => {
     const family = familyOf(source.api);
     if (!family) throw new Error('无法识别网页规则类型。');
@@ -67,8 +70,13 @@ async function contextFor(source: MovieSourceRecord) {
     const base = address(url,origin);
     return { family,rule,base:home ? base : new URL(base).origin + '/' };
   });
-  caches.set(source,{time:Date.now(),data});
-  try { return await data; }
+  if (!scoped) caches.set(source,{time:Date.now(),data});
+  try {
+    const result = await data;
+    checkSourceOperation(source);
+    caches.set(source,{time:Date.now(),data:Promise.resolve(result),ready:true});
+    return result;
+  }
   catch (error) {
     if (caches.get(source)?.data === data) caches.delete(source);
     throw error;
@@ -76,7 +84,7 @@ async function contextFor(source: MovieSourceRecord) {
 }
 
 function request(source: MovieSourceRecord, ctx: RuleContext, url: string, form?: string) {
-  return fetchText(url,mediaHeaders(source,ctx.rule,ctx.base,url,ctx.base),form);
+  return fetchText(url,mediaHeaders(source,ctx.rule,ctx.base,url,ctx.base),form,source);
 }
 
 async function categories(source: MovieSourceRecord) {
@@ -153,7 +161,8 @@ const adapter: CspPortAdapter = {
     const link = directDetail(ctx,item);
     if (link) return link;
     const tpl = pick(ctx.rule,'dtUrl');
-    const target = item.detailUrl || (tpl ? tpl.replace(/\{(?:vid|id)\}/g,()=>item.id) : item.id);
+    const target = item.detailUrl || (tpl ? tpl.replace(/\{(?:vid|id)\}|\bfyid\b/gi, token =>
+      token.toLowerCase() === 'fyid' ? encodeURIComponent(item.id) : item.id) : item.id);
     const reply = await request(source,ctx,address(target,ctx.base));
     return parseRuleDetail(ctx,item,reply.body,reply.url);
   },

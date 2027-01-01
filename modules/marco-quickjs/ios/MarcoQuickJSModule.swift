@@ -32,8 +32,32 @@ private let marcoQuickJSHTTPRequestHandler: MarcoQuickJSHTTPRequestHandler = {
   return 0
 }
 
+private final class MarcoQuickJSRedirectPolicy: NSObject, URLSessionTaskDelegate {
+  func urlSession(_ session: URLSession, task: URLSessionTask,
+                  willPerformHTTPRedirection response: HTTPURLResponse,
+                  newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+    guard let next = request.url, let old = response.url,
+          let scheme = next.scheme?.lowercased(), ["http", "https"].contains(scheme),
+          next.host != nil, next.user == nil, next.password == nil,
+          !(old.scheme == "https" && scheme != "https") else {
+      completionHandler(nil); return
+    }
+    var safe = request
+    if old.host?.lowercased() != next.host?.lowercased() || old.port != next.port || old.scheme != next.scheme {
+      guard ["GET", "HEAD"].contains(task.currentRequest?.httpMethod ?? "GET"),
+            ["GET", "HEAD"].contains(request.httpMethod ?? "GET") else { completionHandler(nil); return }
+      let allowed = Set(["accept", "accept-language", "user-agent", "range"])
+      for name in (safe.allHTTPHeaderFields ?? [:]).keys where !allowed.contains(name.lowercased()) {
+        safe.setValue(nil, forHTTPHeaderField: name)
+      }
+      safe.httpShouldHandleCookies = false
+    }
+    completionHandler(safe)
+  }
+}
+
 private final class MarcoQuickJSSessionHandle {
-  let client = URLSession(configuration: .ephemeral)
+  let client = URLSession(configuration: .ephemeral, delegate: MarcoQuickJSRedirectPolicy(), delegateQueue: nil)
   private let condition = NSCondition()
   private var session: OpaquePointer?
   private var activeOperations = 0
@@ -315,6 +339,7 @@ public final class MarcoQuickJSModule: Module {
 
       return handle.withSession { session in
         MarcoQuickJSCancel(session)
+        handle.client.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
         return true
       } ?? false
     }
@@ -353,7 +378,8 @@ public final class MarcoQuickJSModule: Module {
       let urlText = root["url"] as? String,
       let url = URL(string: urlText),
       let scheme = url.scheme?.lowercased(),
-      scheme == "http" || scheme == "https"
+      scheme == "http" || scheme == "https",
+      url.host != nil, url.user == nil, url.password == nil
     else {
       return encode([
         "ok": false,

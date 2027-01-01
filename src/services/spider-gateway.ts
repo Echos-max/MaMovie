@@ -1,7 +1,8 @@
 import type { MovieSourceRecord } from '../types/subscription';
 import { resolveSourceHttpUrl } from './source-http-url';
 import { resolveCspArchive } from './source-adapters/csp-archive';
-import { scriptByteLength } from './source-adapters/script-download';
+import { readBoundedSourceText } from './source-response';
+import { attachOperationAbort, operationTimeout, sourceOperation, checkSourceOperation } from './source-operation';
 
 const protocol = 'marco-spider-gateway-v1';
 const storageKey = 'marco.spider.gateway.v1';
@@ -10,13 +11,13 @@ export type GatewaySettings = {
   baseUrl: string; enabled: boolean; deviceName: string; engine: string;
   supportsNativeSo: boolean; hasToken: boolean;
 };
-type GatewayConnection = Omit<GatewaySettings, 'hasToken'> & { token: string };
+type GatewayConnection = Omit<GatewaySettings, 'hasToken'> & { token: string; verificationId: string };
 type GatewayAction = 'home' | 'homeVod' | 'category' | 'search' | 'detail' | 'play';
 const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 const object = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
   ? value as Record<string,unknown> : {};
 const empty: GatewayConnection = {
-  baseUrl: '', enabled: false, deviceName: '', engine: '', supportsNativeSo: false, token: '',
+  baseUrl: '', enabled: false, deviceName: '', engine: '', supportsNativeSo: false, token: '', verificationId: '',
 };
 let connection = empty;
 let loading: Promise<void> | undefined;
@@ -36,9 +37,11 @@ export function gatewayBaseUrl(address: string) {
 }
 
 export function gatewayRevision() { return revision; }
+const newVerificationId = () => Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+export function gatewayVerificationRevision() { return connection.enabled ? connection.verificationId : 'disabled'; }
 
 export function gatewaySettings(): GatewaySettings {
-  const { token, ...settings } = connection;
+  const { token, verificationId: _verificationId, ...settings } = connection;
   return { ...settings, hasToken: !!token };
 }
 
@@ -63,6 +66,7 @@ export async function loadGatewaySettings(): Promise<GatewaySettings> {
           baseUrl, enabled: saved.enabled === true, token: text(saved.token),
           deviceName: text(saved.deviceName), engine: text(saved.engine),
           supportsNativeSo: saved.supportsNativeSo === true,
+          verificationId: /^[a-z0-9-]{1,64}$/.test(text(saved.verificationId)) ? text(saved.verificationId) : newVerificationId(),
         });
       } catch {
         // Older development clients have no SecureStore. Local ports still work.
@@ -75,6 +79,7 @@ export async function loadGatewaySettings(): Promise<GatewaySettings> {
 }
 
 async function persist(value: GatewayConnection) {
+  value = { ...value, verificationId: value.baseUrl ? newVerificationId() : '' };
   const store = await import('expo-secure-store');
   if (!value.baseUrl) await store.deleteItemAsync(storageKey);
   else await store.setItemAsync(storageKey, JSON.stringify(value), { keychainAccessible: store.WHEN_UNLOCKED_THIS_DEVICE_ONLY });
@@ -82,14 +87,15 @@ async function persist(value: GatewayConnection) {
   return gatewaySettings();
 }
 
-async function request(config: GatewayConnection, body?: Record<string,unknown>) {
+async function request(config: GatewayConnection, body?: Record<string,unknown>, source?: MovieSourceRecord) {
   const address = config.baseUrl + '/marco-gateway/v1/' + (body ? 'invoke' : 'health');
   const headers: Record<string,string> = { Accept: 'application/json', 'X-Marco-Gateway-Protocol': protocol };
   if (config.token) headers.Authorization = 'Bearer ' + config.token;
   if (body) headers['Content-Type'] = 'application/json; charset=utf-8';
   const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), source ? operationTimeout(source,20000) : body ? 20000 : 6500);
   pending.add(controller);
-  const timer = setTimeout(() => controller.abort(), body ? 20000 : 6500);
+  const detach = attachOperationAbort(source && sourceOperation(source)?.signal, () => controller.abort());
   try {
     const response = await fetch(address, {
       headers, method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
@@ -97,9 +103,7 @@ async function request(config: GatewayConnection, body?: Record<string,unknown>)
     }).catch(() => { throw new Error('无法连接 Spider 网关，请检查地址、网络和本地网络权限。'); });
     if (response.redirected || (response.url && response.url !== address)) throw new Error('网关不允许重定向。');
     if (!response.ok) throw new Error('网关请求失败，HTTP ' + response.status + '。');
-    if (Number(response.headers?.get('content-length')) > maxResponse) throw new Error('网关响应超过 8 MB。');
-    const result = await response.text();
-    if (result.length > maxResponse || scriptByteLength(result) > maxResponse) throw new Error('网关响应超过 8 MB。');
+    const result = await readBoundedSourceText(response,maxResponse,'网关响应超过 8 MB。');
     if (controller.signal.aborted) throw new Error();
     let value: unknown;
     try { value = JSON.parse(result); } catch { throw new Error('网关返回的内容不是 JSON。'); }
@@ -116,6 +120,7 @@ async function request(config: GatewayConnection, body?: Record<string,unknown>)
   } finally {
     pending.delete(controller);
     clearTimeout(timer);
+    detach();
   }
 }
 
@@ -151,6 +156,7 @@ export function gatewayAvailable(source: MovieSourceRecord) {
 }
 
 export async function invokeGateway(source: MovieSourceRecord, action: GatewayAction, params: Record<string,unknown>) {
+  checkSourceOperation(source);
   if (!gatewayAvailable(source)) throw new Error('当前片源没有可用的 Spider 网关。');
   const config = connection;
   const raw = object(decode(source.raw_json));
@@ -162,7 +168,8 @@ export async function invokeGateway(source: MovieSourceRecord, action: GatewayAc
       key: source.site_key, name: source.name, api: source.api, type: source.site_type ?? 3,
       ext: decode(source.ext_json) ?? '', jar, spider: text(raw.spider) || jar, playUrl: text(raw.playUrl),
     }, params,
-  });
+  }, source);
+  checkSourceOperation(source);
   if (config !== connection) throw new Error('网关设置已更改，请重新加载。');
   const doc = object(value);
   const result = doc.result ?? (doc.list || doc.class ? value : doc.data) ?? value;

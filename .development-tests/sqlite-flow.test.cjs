@@ -28,8 +28,23 @@ const bridge = {
 const load = Module._load;
 Module._load = function (name,...rest) {
   if (name === 'expo-sqlite') return {openDatabaseAsync:async () => bridge};
+  if (name === 'expo-file-system') return {
+    Paths: { cache: 'file:///cache/' },
+    Directory: class {
+      constructor(dir, ...segments) { this.uri = (dir.uri ?? dir) + segments.map(segment => encodeURIComponent(segment) + '/').join(''); }
+      create() {}
+    },
+    File: class {
+      constructor(dir, name) { this.uri = (dir.uri ?? dir) + encodeURIComponent(name); }
+      get exists() { return stagedArchive.has(this.uri); }
+      create() { stagedArchive.set(this.uri, Buffer.alloc(0)); }
+      write(bytes) { stagedArchive.set(this.uri, Buffer.from(bytes)); }
+      delete() { stagedArchive.delete(this.uri); }
+    },
+  };
   return load.call(this, name,...rest);
 };
+const stagedArchive = new Map();
 let config = {name:'提供者', sites:[{key:'site',api:'./vod',name:'源',type:1}],
   parses:[{name:'JSON',type:1,url:'../parse?url=',ext:{flag:['line-a']}}],
   ads:['bad-cdn.example.test'], rules:[{hosts:['media.example.test'],regex:['/initial/stream']}]};
@@ -65,6 +80,8 @@ async function main() {
   assert.equal(checks[site.id].checkedAt, checksAt);
   assert.equal(checks[site.id].sample, undefined);
   assert.deepEqual(await readSourceVerifications([{ ...checksEntry, source: { ...site, script_override_revision: 999 } }]), {});
+  assert.deepEqual(await readSourceVerifications([{ ...checksEntry, source: { ...site, search_enabled: 0 } }]), {});
+  assert.deepEqual(await readSourceVerifications([{ ...checksEntry, source: { ...site, enabled: 0 } }]), {});
   assert.equal(site.api,'https://example.test/a/vod');
   assert.deepEqual(sourceParseServices(site), [{name:'JSON',type:1,url:'https://example.test/parse?url=',flags:['line-a'],headers:{}}]);
   assert.deepEqual(sourcePlaybackSettings(site).adHosts, ['bad-cdn.example.test']);
@@ -95,6 +112,19 @@ async function main() {
   const progress = {sourceId:site.id,movieId:'A',movieTitle:'测试',episodeId:'1',episodeName:'上',
     lineId:'second',currentTime:33,duration:100, detailUrl:'https://example.test/detail'};
   await db.saveWatchProgress(progress);
+  const edge = {...progress,movieId:'edge',currentTime:20,duration:100,posterUrl:'https://example.test/cover.png',year:'2026'};
+  await db.saveWatchProgress(edge);
+  await db.saveWatchProgress({...edge,currentTime:NaN});
+  let edgeRecord = await db.readWatchProgress(site.id,'edge');
+  assert.equal(edgeRecord.current_time,20);
+  await db.saveWatchProgress({...edge,currentTime:160,posterUrl:null,year:null});
+  edgeRecord = await db.readWatchProgress(site.id,'edge');
+  assert.equal(edgeRecord.current_time,100);
+  assert.equal(edgeRecord.completed,1);
+  assert.equal(edgeRecord.poster_url,edge.posterUrl);
+  assert.equal(edgeRecord.year,edge.year);
+  assert.ok(Array.isArray(await db.getContinueWatching(NaN)));
+  await db.removeWatchHistory(edgeRecord.id);
   assert.deepEqual(await db.readSkipTimes(site.id,'A'), {intro:0,outro:0});
   await db.saveSkipTimes(site.id,'A',{intro:55.8,outro:87});
   assert.deepEqual(await db.readSkipTimes(site.id,'A'), {intro:56,outro:87});
@@ -294,6 +324,94 @@ async function main() {
   for (let i=0;i<14;i++) await db.rememberSearch('keyword-' + i);
   await db.rememberSearch('  KEYWORD-4  ');
   await db.rememberSearch('https://example.test/?key=private');
+  const bundle = Buffer.from('UEsDBBQAAAAIABZQIV48C4S2jAAAAB0BAAAPAAAAYm94L2NvbmZpZy5qc29uhY7LCgIxDEV/JWRd2oW46az0N0SGecShFTWYLiyl/y7t4FAEMavkcnK4CYXdTE+0gNp4M2jPS3eb993wZ1ABigskaOGU8EqxOGo8sCv7JNwfyh0iE1rYZQUbOH6Bx1+gl4bURkrFGn1gBUivgBYSTo/7xS0FDCQBc+vh2Hg49rXp+li1o16JrcM5vwFQSwMEFAAAAAgAFlAhXpxd/NUJAAAABwAAAAsAAABib3gvai9hLmpwZ0ssSs7ILEsFAFBLAwQUAAAACAAWUCFeQWExlxUAAAATAAAACgAAAGJveC9zL2EuanPLzU8pzUnVS60oyC8qKVawVaiuBQBQSwMEFAAAAAgAFlAhXr/egdgUAAAAEgAAAAoAAABib3gvcy9iLnB5S85JLC5WCC7ITEktslIoSCwuBgBQSwECFAAUAAAACAAWUCFePAuEtowAAAAdAQAADwAAAAAAAAAAAAAAgAEAAAAAYm94L2NvbmZpZy5qc29uUEsBAhQAFAAAAAgAFlAhXpxd/NUJAAAABwAAAAsAAAAAAAAAAAAAAIABuQAAAGJveC9qL2EuanBnUEsBAhQAFAAAAAgAFlAhXkFhMZcVAAAAEwAAAAoAAAAAAAAAAAAAAIAB6wAAAGJveC9zL2EuanNQSwECFAAUAAAACAAWUCFev96B2BQAAAASAAAACgAAAAAAAAAAAAAAgAEoAQAAYm94L3MvYi5weVBLBQYAAAAABAAEAOYAAABkAQAAAAA=', 'base64');
+  const importedZip = await subs.addLocalSubscription({ name: 'spiders.zip', bytes: bundle });
+  const { pluginTarget, pluginState, prepareCspPlugins, setCspJvmModuleLoader } = require('../src/services/source-adapters/csp-jvm-plugins.ts');
+  const [a,b,js,py] = await subs.listMovieSources(importedZip.id);
+  assert.ok(pluginTarget(a).packageArchiveId);
+  assert.equal(pluginTarget(a).packageArchiveId, pluginTarget(b).packageArchiveId);
+  assert.equal(pluginTarget(a).md5, 'a'.repeat(32));
+  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM subscription_archives').get().n, 1);
+  assert.equal(effectiveScriptSource(js).local_script_text, 'module.exports = {}');
+  assert.equal(effectiveScriptSource(py).local_script_text, 'class Spider: pass');
+  const { zipScriptFiles } = require('../src/services/source-adapters/zip-script-modules.ts');
+  assert.equal((await zipScriptFiles(effectiveScriptSource(js)))['box/s/b.py'], 'class Spider: pass');
+  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM subscription_script_bundles').get().n, 1);
+  assert.deepEqual(JSON.parse(effectiveScriptSource(js).ext_json), {config:'test'});
+  let inspections = 0;
+  setCspJvmModuleLoader(() => ({
+    trustedPluginFingerprint: () => '',
+    invokeTrustedPlugin: async () => assert.fail('Preparation should never execute a plugin'),
+    async inspectPlugin(uri, md5) {
+      inspections++;
+      assert.equal(stagedArchive.get(uri)?.toString(), 'archive');
+      assert.equal(md5, 'a'.repeat(32));
+      return JSON.stringify({ format:'JAR', size:7, sha256:'b'.repeat(64),
+        classes:['com.github.catvod.spider.A', 'com.github.catvod.spider.B'] });
+    },
+    async enableTrustedPlugin(hash, bindings) {
+      assert.equal(hash, 'b'.repeat(64));
+      assert.deepEqual(bindings.map(value => JSON.parse(value).sourceId), [a.id,b.id]);
+    },
+  }));
+  assert.deepEqual(await prepareCspPlugins([a,b]), {enabled:2,skipped:0,failed:[]});
+  assert.equal(inspections,1);
+  assert.equal(stagedArchive.size,0);
+  setCspJvmModuleLoader(() => null);
+  await subs.replaceLocalSubscription(importedZip.id, bundle);
+  await assert.rejects(zipScriptFiles(effectiveScriptSource(js)), /已被替换/);
+  const [nextA] = await subs.listMovieSources(importedZip.id);
+  assert.equal(nextA.id, a.id);
+  assert.notEqual(pluginTarget(nextA).binding, pluginTarget(a).binding);
+  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM subscription_archives').get().n, 1);
+  await subs.removeSubscription(importedZip.id);
+  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM subscription_archives').get().n, 0);
+  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM subscription_script_bundles').get().n, 0);
+
+  const jvmExtBundle = Buffer.from('UEsDBBQAAAAIAC5gIV7B4NYWlQAAAD4BAAALAAAAY29uZmlnLmpzb26ljsEKwjAQRH8l7LkkB2+5680vEJG0Xe3WmizZLaSU/ruEguBVj8ObecwKwtRjBm9gUGXxzmEJL57QKoo6nuYHRTuGDI0BIUUBby4rPHGpIyxaQWCqqRO+HYueqOicsQJdGMGbQ7NXvQHrsKhLrJSi2FFShK0xH2FLMeTlJ2cfNNiWvn0cdPj/4Q7Pqa9VuNOEsF23N1BLAwQUAAAACAAuYCFet2Ba3UoAAABPAAAAEAAAAGV4dC9vcHRpb25zLmpzb24FwcEKgDAIANBfCc9D7/uV6GBMytjcmAZB9O+994LauMMhr4BUOBh3NUiAZOIhhVqfgpd3g7TAGTE8E8nDbVTBEA/qUw81rrB9P1BLAwQUAAAACAAuYCFe0g6ZexwAAAAaAAAAFAAAAGV4dC9uZXN0ZWQvbW9yZS5qc29uq1YqSs1JLMksS1WyUtLT009JLEnUS8rMU6oFAFBLAwQUAAAACAAuYCFe3/qmSQgAAAAGAAAADAAAAGV4dC9kYXRhLmJpbmP4/4+RlwsAUEsBAhQAFAAAAAgALmAhXsHg1haVAAAAPgEAAAsAAAAAAAAAAAAAAIABAAAAAGNvbmZpZy5qc29uUEsBAhQAFAAAAAgALmAhXrdgWt1KAAAATwAAABAAAAAAAAAAAAAAAIABvgAAAGV4dC9vcHRpb25zLmpzb25QSwECFAAUAAAACAAuYCFe0g6ZexwAAAAaAAAAFAAAAAAAAAAAAAAAgAE2AQAAZXh0L25lc3RlZC9tb3JlLmpzb25QSwECFAAUAAAACAAuYCFe3/qmSQgAAAAGAAAADAAAAAAAAAAAAAAAgAGEAQAAZXh0L2RhdGEuYmluUEsFBgAAAAAEAAQA8wAAALYBAAAAAA==', 'base64');
+  const zipExt = await subs.addLocalSubscription({ name:'plugin-ext.zip', bytes:jvmExtBundle });
+  const [inlineExt, binaryExt, fileExt] = await subs.listMovieSources(zipExt.id);
+  const { resolveZipExtConfig } = require('../src/services/source-adapters/zip-ext.ts');
+  const { prepareJvmZipExt } = require('../src/services/source-adapters/jvm-zip-ext.ts');
+  const inlineTarget = pluginTarget(inlineExt);
+  assert.equal(Object.keys(inlineTarget.extFiles).length, 3);
+  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM subscription_archives').get().n, 3);
+  const [files,cached] = await Promise.all([
+    prepareJvmZipExt(inlineExt, inlineTarget.extFiles),
+    prepareJvmZipExt(inlineExt, inlineTarget.extFiles),
+  ]);
+  assert.deepEqual(cached, files);
+  const options = JSON.parse(resolveZipExtConfig(inlineTarget.config, files));
+  const [binaryUrl, nestedUrl] = options.inputs;
+  assert.deepEqual(stagedArchive.get(binaryUrl), Buffer.from([0,255,254,1,13,10]));
+  assert.equal(JSON.parse(stagedArchive.get(nestedUrl)).relative, binaryUrl);
+  assert.equal(options.inputs[2], 'https://example.test/original');
+  const args = ['home', '', '', false, {}, []];
+  const native = {
+    trustedPluginFingerprint: binding => binding === inlineTarget.binding ? 'a'.repeat(64) : '',
+    async invokeTrustedPlugin(binding, operation) {
+      assert.equal(binding, inlineTarget.binding);
+      assert.equal(operation, 'home');
+      assert.deepEqual(stagedArchive.get(binaryUrl), Buffer.from([0,255,254,1,13,10]));
+      return '{}';
+    },
+  };
+  setCspJvmModuleLoader(() => native);
+  assert.equal(pluginState(inlineExt), undefined);
+  setCspJvmModuleLoader(() => ({ ...native, supportsZipExtFiles: () => true }));
+  assert.equal(await pluginState(inlineExt).invoke(...args), '{}');
+  setCspJvmModuleLoader(() => null);
+  const binaryTarget = pluginTarget(binaryExt);
+  assert.equal(resolveZipExtConfig(binaryTarget.config, await prepareJvmZipExt(binaryExt, binaryTarget.extFiles)).endsWith('/ext/data.bin'), true);
+  const fileTarget = pluginTarget(fileExt);
+  assert.equal(resolveZipExtConfig(fileTarget.config, await prepareJvmZipExt(fileExt, fileTarget.extFiles)).endsWith('/ext/options.json'), true);
+  await subs.replaceLocalSubscription(zipExt.id, jvmExtBundle);
+  await assert.rejects(prepareJvmZipExt(inlineExt, inlineTarget.extFiles), /已被替换/);
+  const [updatedExt] = await subs.listMovieSources(zipExt.id);
+  assert.notEqual(pluginTarget(updatedExt).binding, inlineTarget.binding);
+  await subs.removeSubscription(zipExt.id);
+  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM subscription_archives').get().n, 0);
+
   delete require.cache[require.resolve('../src/services/database.ts')];
   const reopened = require('../src/services/database.ts');
   const afterRestart=await (await reopened.getDatabase()).getFirstAsync('SELECT * FROM movie_sources WHERE id=?',demo.id);

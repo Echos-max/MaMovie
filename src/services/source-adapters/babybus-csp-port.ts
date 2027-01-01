@@ -11,11 +11,11 @@ type Album = { title: string; episodes: string[]; poster: string | null };
 let catalogue: { expires: number; albums: Map<string, Album> } | undefined;
 let loading: Promise<Map<string, Album>> | undefined;
 
-async function loadCatalogue() {
+async function loadCatalogue(source: MovieSourceRecord) {
   if (catalogue && catalogue.expires > Date.now()) return catalogue.albums;
   if (loading) return loading;
   loading = (async () => {
-    const reply = await fetchText(listing, { Accept: 'text/html' });
+    const reply = await fetchText(listing, { Accept: 'text/html' }, undefined, source);
     if (new URL(reply.url).origin !== new URL(listing).origin) throw new Error('宝宝巴士官网已跳转到其他站点。');
     const doc = parse(reply.body);
     const albums = new Map<string, Album>();
@@ -50,21 +50,21 @@ export const babybusPort: CspPortAdapter = {
   async getCatalog(source, query) {
     const page = query.page || 1;
     if (page > 1 || query.categoryId && query.categoryId !== category.id) return { items: [], page, hasMore: false };
-    const albums = await loadCatalogue();
+    const albums = await loadCatalogue(source);
     return { items: [...albums].map(([id, album]) => item(source, id, album)), page, hasMore: false };
   },
   async search(source, query) {
     const page = query.page || 1;
     const keyword = query.keyword?.normalize('NFKC').trim().toLowerCase();
     if (page > 1 || !keyword) return { items: [], page, hasMore: false };
-    const albums = await loadCatalogue();
+    const albums = await loadCatalogue(source);
     const matches = (title: string) => title.normalize('NFKC').toLowerCase().includes(keyword);
     const items = [...albums].filter(([, album]) => matches(album.title) || album.episodes.some(matches))
       .map(([id, album]) => item(source, id, album));
     return { items, page, hasMore: false };
   },
   async getDetail(source, selected) {
-    const album = (await loadCatalogue()).get(selected.id);
+    const album = (await loadCatalogue(source)).get(selected.id);
     if (!album) throw new Error('宝宝巴士官网已更新片单，请重新打开动画。');
     return { ...item(source, selected.id, album), overview: album.episodes.slice(0, 8).join('、'),
       episodes: [], officialWatchUrl: listing };

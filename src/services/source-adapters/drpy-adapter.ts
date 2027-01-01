@@ -1,3 +1,7 @@
+import { checkSourceOperation, operationTimeout, sourceOperation } from '../source-operation';
+import { installZipJavaScript, zipModuleUrl, zipScriptFiles } from './zip-script-modules';
+import { installZipExt, readZipExt } from './zip-ext';
+import { remoteScriptDependencies } from './remote-script-dependencies';
 import { resolveVodPayload } from './vod-playback-resolver';
 import { readMovieAliases, readMovieFields } from '../movie-identity';
 import { downloadSpiderScript } from './script-download';
@@ -19,6 +23,7 @@ import type {
   SourceCapabilities,
 } from '../../types/source-adapter';
 import { createQuickJSRuntimeSession, isQuickJSNativeAvailable } from '../script-runtimes/quickjs-runtime';
+import { bindSourceQuickJS } from './source-quickjs-operation';
 import { resolveSourceScriptUrl } from '../source-script-url';
 
 const SCRIPT_TIMEOUT_MS = 45_000;
@@ -123,7 +128,7 @@ async function downloadDrpyScript(
     Accept: 'application/javascript, text/javascript, text/plain, */*',
     'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1',
     ...configuredHeaders(source),
-  }, label, maxSize);
+  }, label, maxSize, operationTimeout(source, 15000), sourceOperation(source)?.signal);
 }
 
 async function loadDrpyScripts(source: MovieSourceRecord): Promise<CachedDrpyScripts> {
@@ -138,7 +143,8 @@ async function loadDrpyScripts(source: MovieSourceRecord): Promise<CachedDrpyScr
     return {
       api: source.api, extJson: source.ext_json,
       ruleScript: source.local_script_text, ruleUrl,
-      engineScript: '', engineUrl: ruleUrl,
+      engineScript: source.local_engine_text ?? '',
+      engineUrl: source.local_engine_path ? new URL(zipModuleUrl(source.local_engine_path)) : ruleUrl,
       expiresAt: Date.now() + SCRIPT_CACHE_TTL_MS,
     };
   }
@@ -159,12 +165,13 @@ async function loadDrpyScripts(source: MovieSourceRecord): Promise<CachedDrpyScr
     'DRPY 引擎',
     ENGINE_MAX_SIZE,
   );
-  const rule = await downloadDrpyScript(
+  const localRule = readZipExt(source, ruleUrl.href);
+  const rule = localRule === undefined ? await downloadDrpyScript(
     source,
     ruleUrl,
     'DRPY ext 规则',
     SCRIPT_MAX_SIZE,
-  );
+  ) : { script: localRule, url: ruleUrl };
   const entry: CachedDrpyScripts = {
     api: source.api,
     extJson: source.ext_json,
@@ -363,13 +370,24 @@ async function withDrpy<T>(
   source: MovieSourceRecord,
   action: (invoke: (operation: string, args: unknown[]) => Promise<unknown>) => Promise<T>,
 ): Promise<T> {
+  checkSourceOperation(source);
   const scripts = await loadDrpyScripts(source);
-  const session = await createQuickJSRuntimeSession();
+  checkSourceOperation(source);
+  const session = bindSourceQuickJS(source, await createQuickJSRuntimeSession());
   try {
     await session.execute(`globalThis.__marcoDefaultHeaders = ${toJson(configuredHeaders(source))}; globalThis.__marcoRuleUrl = ${jsString(scripts.ruleUrl.toString())}; globalThis.__marcoDrpyEngineUrl = ${jsString(scripts.engineUrl.toString())};`, { timeoutMs: SCRIPT_TIMEOUT_MS });
+    await installZipExt(source, code => session.execute(code, { timeoutMs: SCRIPT_TIMEOUT_MS }));
     await session.execute(quickJSHelpers + DRPY_HOST_BOOTSTRAP, { timeoutMs: SCRIPT_TIMEOUT_MS });
-    await session.execute(quickJSBundledHost, { timeoutMs: SCRIPT_TIMEOUT_MS });
+    await session.execute(quickJSBundledHost + remoteScriptDependencies, { timeoutMs: SCRIPT_TIMEOUT_MS });
+    const files = await zipScriptFiles(source);
+    if (files) await installZipJavaScript(files, code => session.execute(code, { timeoutMs: SCRIPT_TIMEOUT_MS }));
     const evaluateFile = async (code: string, url: URL, isRule: boolean) => {
+      if (files) {
+        const entry = jsString(url.toString());
+        await session.execute(`globalThis.__marcoZipRequire(${entry}); globalThis.__marcoZipDrpyDependencies(${entry});`, { timeoutMs: SCRIPT_TIMEOUT_MS });
+      } else if (url.hostname !== 'local-spider.invalid') {
+        await session.execute(`globalThis.__marcoInstallRemoteDependencies(${jsString(url.toString())}, true);`, { timeoutMs: SCRIPT_TIMEOUT_MS });
+      }
       if (!/\.mjs$/i.test(url.pathname) && !/^\s*(?:import\b\s*(?:[\w*{]|['"])|export\b\s*(?:default|\*|\{|const|let|var|class|function|async))/m.test(code)) {
         await session.execute(code, { timeoutMs: SCRIPT_TIMEOUT_MS });
         return;

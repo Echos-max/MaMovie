@@ -12,15 +12,15 @@ const categories = [
 const categoryIds = new Set(categories.map(item => item.id));
 const supported = { status: 'supported' as const, reason: null };
 
-async function page(path: string) {
+async function page(path: string, source: MovieSourceRecord) {
   const url = origin + path;
-  const response = await fetchText(url, { Accept: 'text/html' });
+  const response = await fetchText(url, { Accept: 'text/html' }, undefined, source);
   if (new URL(response.url).origin !== origin) throw new Error('蜻蜓 FM 官网已跳转到其他站点。');
   return parse(response.body);
 }
 
 async function albums(source: MovieSourceRecord, category: string, number: number) {
-  const doc = await page(`/categories/${category}/0/${number}/`);
+  const doc = await page(`/categories/${category}/0/${number}/`, source);
   const items = new Map<string, MovieItem>();
   for (const link of doc.querySelectorAll('a.link[href^="/channels/"]')) {
     const id = /^\/channels\/(\d{1,12})\/?$/.exec(link.getAttribute('href') ?? '')?.[1];
@@ -60,10 +60,10 @@ export const qingtingPort: CspPortAdapter = {
     }
     return { items: [...found.values()], page: 1, hasMore: false };
   },
-  async getDetail(_, item) {
+  async getDetail(source, item) {
     if (!/^\d{1,12}$/.test(item.id)) throw new Error('无效的蜻蜓 FM 专辑编号。');
     const path = `/channels/${item.id}/`;
-    const doc = await page(path);
+    const doc = await page(path, source);
     return { ...item, overview: doc.querySelector('meta[name="description"]')?.getAttribute('content') ?? null,
       episodes: [], officialWatchUrl: origin + path };
   },

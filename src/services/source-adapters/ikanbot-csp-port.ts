@@ -1,3 +1,5 @@
+import { checkSourceOperation, sourceRequestBudget } from '../source-operation';
+import { readBoundedSourceText } from '../source-response';
 import { parse, type HTMLElement } from 'node-html-parser';
 import type { MovieEpisode, MovieItem, MovieListResult, MovieQuery } from '../../types/source-adapter';
 import type { MovieSourceRecord } from '../../types/subscription';
@@ -22,20 +24,18 @@ const supported = { status: 'supported' as const, reason: null };
 const searchLinks = new SourceCache<Map<string, URL>>();
 const menus = new SourceCache<{ id: string; name: string }[]>();
 
-async function getPage(url: URL) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12_000);
+async function getPage(url: URL, source: MovieSourceRecord) {
+  const { controller, dispose } = sourceRequestBudget(source, 12_000);
   try {
     const response = await fetch(url.href, { signal: controller.signal, headers: browserHeaders });
     if (!response.ok) throw new Error(`iKanBot HTTP ${response.status}`);
     if (response.url && new URL(response.url).origin !== origin) {
       throw new Error('iKanBot 页面跳转到了其他域名。');
     }
-    const html = await response.text();
-    if (html.length > 2 * 1024 * 1024) throw new Error('iKanBot 页面超过大小限制。');
+    const html = await readBoundedSourceText(response, 2 * 1024 * 1024, 'iKanBot 页面超过大小限制。');
     return parse(html);
   } finally {
-    clearTimeout(timeout);
+    dispose();
   }
 }
 
@@ -45,14 +45,13 @@ function hiddenInput(doc: HTMLElement, id: string) {
 }
 
 /** iKanBot's public player page loads its lines from /api/getResN. */
-async function loadPublicLines(videoId: string, mtype: string, referer: string): Promise<MovieEpisode[]> {
+async function loadPublicLines(videoId: string, mtype: string, referer: string, source: MovieSourceRecord): Promise<MovieEpisode[]> {
   if (!/^\d+$/.test(videoId)) return [];
   const endpoint = resolveSourceHttpUrl(
     `/api/getResN?videoId=${encodeURIComponent(videoId)}&mtype=${encodeURIComponent(mtype || '0')}`,
     origin,
   );
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12_000);
+  const { controller, dispose } = sourceRequestBudget(source, 12_000);
   try {
     const response = await fetch(endpoint.href, {
       signal: controller.signal,
@@ -62,8 +61,7 @@ async function loadPublicLines(videoId: string, mtype: string, referer: string):
     if (response.url && new URL(response.url).origin !== origin) {
       throw new Error('iKanBot 线路接口跳转到了其他域名。');
     }
-    const text = await response.text();
-    if (text.length > 2 * 1024 * 1024) throw new Error('iKanBot 线路响应超过大小限制。');
+    const text = await readBoundedSourceText(response, 2 * 1024 * 1024, 'iKanBot 线路响应超过大小限制。');
     const payload = JSON.parse(text) as Record<string, unknown>;
     if (Number(payload.state) !== 1) return [];
     const data = payload.data && typeof payload.data === 'object' ? payload.data as Record<string, unknown> : {};
@@ -112,7 +110,7 @@ async function loadPublicLines(videoId: string, mtype: string, referer: string):
     }
     return episodes;
   } finally {
-    clearTimeout(timeout);
+    dispose();
   }
 }
 
@@ -168,7 +166,7 @@ export const ikanbotPort: CspPortAdapter = {
     const cached = menus.get(source);
     if (cached) return cached;
     const pages = await Promise.allSettled([defaultCatalog, seriesCatalog].map(path =>
-      getPage(resolveSourceHttpUrl(path, origin))));
+      getPage(resolveSourceHttpUrl(path, origin), source)));
     const categories = new Map<string, string>();
     for (const page of pages) {
       if (page.status !== 'fulfilled') continue;
@@ -189,7 +187,7 @@ export const ikanbotPort: CspPortAdapter = {
     const category = query.categoryId || (query.categoryKey === 'series' ? seriesCatalog : defaultCatalog);
     if (!catalogPath.test(category)) throw new Error('无效的 iKanBot 分类。');
     const path = page === 1 ? category : category.replace(/\.html$/, `-p-${page}.html`);
-    const doc = await getPage(resolveSourceHttpUrl(path, origin));
+    const doc = await getPage(resolveSourceHttpUrl(path, origin), source);
     return { items: readItems(source, doc), page, hasMore: Boolean(nextLink(doc)?.startsWith('/hot/')) };
   },
   async search(source, query): Promise<MovieListResult> {
@@ -200,7 +198,7 @@ export const ikanbotPort: CspPortAdapter = {
     const key = JSON.stringify([keyword, page]);
     const url = page === 1 ? resolveSourceHttpUrl(`/search?q=${encodeURIComponent(keyword)}`, origin) : links.get(key);
     if (!url) throw new Error('请先加载前一页 iKanBot 搜索结果。');
-    const doc = await getPage(url);
+    const doc = await getPage(url, source);
     const next = nextLink(doc);
     const nextUrl = next?.startsWith('/search?') ? resolveSourceHttpUrl(next, origin) : null;
     if (nextUrl && nextUrl.searchParams.get('q') === keyword && Number(nextUrl.searchParams.get('p')) === page + 1) {
@@ -215,9 +213,9 @@ export const ikanbotPort: CspPortAdapter = {
     searchLinks.set(source, links);
     return { items: readItems(source, doc), page, hasMore: links.has(JSON.stringify([keyword, page + 1])) };
   },
-  async getDetail(_, item) {
+  async getDetail(source, item) {
     const url = playPage(item.id);
-    const doc = await getPage(url);
+    const doc = await getPage(url, source);
     const heading = doc.querySelector('h2.meta.title');
     const metadata = heading?.parentNode?.querySelectorAll('h3.meta').map(field => field.text.trim()).filter(Boolean) ?? [];
     const year = metadata.find(field => /^(?:19|20)\d{2}$/.test(field));
@@ -229,7 +227,7 @@ export const ikanbotPort: CspPortAdapter = {
       ? readMovieFields({ area: metadata[yearIndex + 1], director: credits[0], actors: credits[1] }) : {};
     const currentId = hiddenInput(doc, 'current_id') || item.id;
     const mtype = hiddenInput(doc, 'mtype');
-    const episodes = await loadPublicLines(currentId, mtype, url.href).catch(() => [] as MovieEpisode[]);
+    const episodes = await loadPublicLines(currentId, mtype, url.href, source).catch(() => { checkSourceOperation(source); return [] as MovieEpisode[]; });
     return {
       ...item, ...fields,
       ...(aliases.length ? { aliases } : {}),

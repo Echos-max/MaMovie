@@ -1,4 +1,4 @@
-// Local test harness. One process per QuickJS session, no network.
+// Local test harness. The Node test services loopback HTTP requests.
 #include "QuickJSRuntime.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -6,6 +6,17 @@
 
 static int respond(void *context, const char *request, char **response) {
   (void)context;
+  if (strstr(request, "http://127.0.0.1:")) {
+    printf("HTTP %s\n", request);
+    fflush(stdout);
+    size_t length;
+    if (scanf("%zu", &length) != 1 || getchar() != '\n' || length > 2097152) return -1;
+    *response = calloc(length + 1, 1);
+    if (*response && fread(*response, 1, length, stdin) == length) return 0;
+    free(*response);
+    *response = NULL;
+    return -1;
+  }
   if (!strstr(request,"example.test/api") || !strstr(request,"fixture=yes")) return -1;
   *response = strdup(strstr(request,"example.test/api/series")
     ? "{\"ok\":true,\"status\":200,\"body\":\"<h1>Series</h1><span>A</span><span>B</span>"
@@ -23,8 +34,16 @@ int main(void) {
   while (scanf("%c%zu", &mode, &length)==2 && getchar()=='\n' && length <= 2097152) {
     char *source=calloc(length+1,1), *message=NULL,*result=NULL;
     if (!source || fread(source,1,length,stdin)!=length) return 2;
-    int status = mode=='M'
-      ? MarcoQuickJSEvaluateModule(session,source,length,"https://example.test/port.js",5000,&result,&message)
+    int status;
+    if (mode=='R') {
+      char *newline = strchr(source, '\n');
+      if (!newline) return 2;
+      *newline = '\0';
+      status = MarcoQuickJSEvaluateModule(session, newline + 1, length - (size_t)(newline + 1 - source),
+        source, 5000, &result, &message);
+    } else status = mode=='M' || mode=='Z'
+      ? MarcoQuickJSEvaluateModule(session,source,length,
+          mode=='Z' ? "https://local-spider.invalid/root/entry.mjs" : "https://example.test/port.js",5000,&result,&message)
       : MarcoQuickJSEvaluate(session,source,length,5000,&result,&message);
     free(source);
     if (status) fprintf(stderr,"%s\n",message ? message : "Unknown error");

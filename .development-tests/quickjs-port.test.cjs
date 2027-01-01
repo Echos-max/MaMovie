@@ -5,6 +5,9 @@ const ts = require('typescript');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 const { once } = require('node:events');
+const { createServer } = require('node:http');
+const realFetch = global.fetch;
+let dependencyOrigin;
 require.extensions['.ts'] = (module, filename) => module._compile(
   ts.transpileModule(fs.readFileSync(filename,'utf8'), { compilerOptions: {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
@@ -16,13 +19,25 @@ async function createQuickJSRuntimeSession() {
   const exit = once(child,'exit');
   async function evaluate(mode, code) {
     child.stdin.write(mode + Buffer.byteLength(code) + '\n' + code);
-    const {value} = await lines.next();
+    let {value} = await lines.next();
+    while (value?.startsWith('HTTP ')) {
+      const {url, options} = JSON.parse(value.slice(5));
+      assert.equal(new URL(url).origin, dependencyOrigin);
+      assert.equal(options.cookies,false);
+      assert(!Object.keys(options.headers ?? {}).some(key => /^(cookie|authorization)$/i.test(key)));
+      const result = await realFetch(url,{headers:options.headers});
+      const response = JSON.stringify({ok:result.ok,status:result.status,url:result.url,body:await result.text()});
+      child.stdin.write(Buffer.byteLength(response) + '\n' + response);
+      ({value} = await lines.next());
+    }
     if (value === 'ERROR' || !value) throw new Error('QuickJS failed at ' + code.slice(0,80));
     return JSON.parse(value);
   }
   return {
     execute: code => evaluate('J',code),
     executeModule(code,url) {
+      if (url === 'https://local-spider.invalid/root/entry.mjs') return evaluate('Z',code);
+      if (dependencyOrigin && new URL(url).origin === dependencyOrigin) return evaluate('R',url + '\n' + code);
       assert.equal(url,'https://example.test/port.js');
       return evaluate('M',code);
     },
@@ -74,11 +89,11 @@ export function __jsEvalReturn() {
     },
     homeVod(){return {list:[{vod_id:'rec',vod_name:'推荐'}]};},
     category(id,page,filter,values) {
-      if(id!=='7'||page!=='2'||!filter||values.genre!=='d'||local.get('test','status')!=='ready') throw Error('category');
+      if(id!=='7'||page!==2||!filter||values.genre!=='d'||local.get('test','status')!=='ready') throw Error('category');
       return {list:[{vod_id:'x',vod_name:'影片'}],page:2,pagecount:3};
     },
     search(keyword,quick,page) {
-      if(quick || page!=='1') throw Error('search');
+      if(quick || page!==1) throw Error('search');
       return JSON.stringify({list:[{vod_id:'x',vod_name:keyword}]});
     },
     detail(id) {
@@ -91,6 +106,70 @@ export function __jsEvalReturn() {
     }
   };
 }`;
+async function testRemoteDependencies(source) {
+  const requests = new Map();
+  const files = new Map([
+    ['/js/main.cjs', "const data = require('./shortcut.cjs'); if (data !== module.require('./shortcut.cjs')) throw Error('commonjs cache'); if (require('./plain') !== 7 || require('./folder').value !== 8 || require('./pkg').value !== 9 || !require.resolve('./pkg').endsWith('/pkg/dist/main.js')) throw Error('extensionless/package resolution'); try { require('./locked'); throw Error('accepted unauthorized dependency'); } catch(e) { if (!String(e).includes('HTTP 403')) throw e; } module.exports = {home() {return {class:[{type_id:'remote',type_name:data.title}]};}};"],
+    ['/js/lib/catalog.cjs', "module.exports = require('./labels.json');"],
+    ['/js/lib/labels.json','{"title":"Remote JS"}'],
+    ['/js/plain.js','module.exports = 7;'],
+    ['/js/folder/index.cjs','exports.value = 8;'],
+    ['/js/pkg/package.json','{"exports":{".":{"require":"./dist/main"}}}'],
+    ['/js/pkg/dist/main.js','module.exports = require("./value");'],
+    ['/js/pkg/dist/value.json','{"value":9}'],
+    ['/js/locked.js','module.exports = 123;'],
+    ['/js/esm.mjs', "import {title} from './shortcut.mjs'; export default {home() {return {class:[{type_id:'remote',type_name:title}]};}};"],
+    ['/js/lib/catalog.mjs', "import label from './label.mjs'; export const title = label + (import.meta.url.endsWith('/lib/catalog.mjs') ? ' redirect' : ' incorrect');"],
+    ['/js/lib/label.mjs', "export default 'Remote ESM';"],
+    ['/drpy/drpy2.js', "globalThis.engineConfig = $.require('./engine.cjs');"],
+    ['/drpy/engine.cjs', "module.exports = {prefix:'Remote'};"],
+    ['/drpy/rules/show.mjs', "const data = await $.import('./labels.mjs'); export default {class_name:engineConfig.prefix + ' ' + data.title,class_url:'remote'};"],
+    ['/drpy/rules/labels.mjs', "import {label} from './label.mjs'; export const title = label;"],
+    ['/drpy/rules/label.mjs', "export const label='Drpy';"],
+  ]);
+  const server = createServer((req,res)=>{
+    const path = new URL(req.url,dependencyOrigin).pathname;
+    requests.set(path, (requests.get(path) ?? 0) + 1);
+    if (path === '/js/shortcut.cjs' || path === '/js/shortcut.mjs') {
+      res.writeHead(302,{Location:path.replace('shortcut','lib/catalog')}).end();
+      return;
+    }
+    if (path === '/js/locked') { res.writeHead(403).end(); return; }
+    if (!files.has(path)) { res.writeHead(404).end(); return; }
+    res.writeHead(200,{'Content-Type':'text/plain'}).end(files.get(path));
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  dependencyOrigin = 'http://127.0.0.1:' + server.address().port;
+  const previousFetch = global.fetch;
+  global.fetch = realFetch;
+  try {
+    const inputs = [
+      {id:20,api_kind:'javascript',api:dependencyOrigin+'/js/main.cjs',ext_json:null},
+      {id:21,api_kind:'javascript',api:dependencyOrigin+'/js/esm.mjs',ext_json:null},
+      {id:22,api_kind:'drpy',api:dependencyOrigin+'/drpy/drpy2.js',ext_json:JSON.stringify(dependencyOrigin+'/drpy/rules/show.mjs')},
+    ];
+    for (const [index, input] of inputs.entries()) {
+      const value = {...source,...input,subscription_config_origin_url:dependencyOrigin+'/config.json'};
+      const categories = await runtime.getSourceCategories(value);
+      assert.equal(categories[0].name,['Remote JS','Remote ESM redirect','Remote Drpy'][index]);
+    }
+    assert.equal(requests.get('/js/shortcut.cjs'),1);
+    assert.equal(requests.get('/js/lib/labels.json'),1);
+    assert.equal(requests.get('/js/plain.js'),1);
+    assert.equal(requests.get('/js/pkg/package.json'),1);
+    assert.equal(requests.get('/js/pkg/dist/main.js'),1);
+    assert.equal(requests.get('/js/pkg/dist/value.json'),1);
+    assert.equal(requests.get('/js/folder/index.cjs'),1);
+    assert.equal(requests.get('/js/locked.js'),undefined);
+    assert.equal(requests.get('/js/lib/label.mjs'),1);
+    assert.equal(requests.get('/drpy/rules/label.mjs'),1);
+  } finally {
+    global.fetch = previousFetch;
+    dependencyOrigin = undefined;
+    await new Promise(resolve=>server.close(resolve));
+  }
+}
 global.fetch = async url => {
   assert.equal(url,'https://example.test/port.js');
   return {ok:true,url,text:async()=>script};
@@ -155,6 +234,26 @@ async function main() {
   `};
   const directDetail=await runtime.getSourceMovieDetail(direct,{id:'test',title:'Series',sourceId:5});
   assert.equal((await runtime.getSourcePlayback(direct,directDetail.episodes[0])).url,'https://example.test/2.mp4');
-  console.log('QuickJS native port and Drpy ESM/classic, multiline episodes and opaque play IDs passed.');
+  const packaged = {
+    ...source, id:6, api_kind:'javascript', api:'https://local-spider.invalid/root/entry.mjs',
+    local_script_path:'root/entry.mjs',
+    local_script_text: "import {title} from 'fixture/labels'; export default { home() { return {class:[{type_id:'zip',type_name:title}]};} };",
+    local_script_files:{
+      'root/node_modules/fixture/package.json':'{"exports":{"./*":{"import":["./missing/*.mjs","./lib/*.mjs"],"require":"./lib/*.cjs"}}}',
+      'root/node_modules/fixture/lib/labels.mjs':"import {dirname,join} from 'node:path'; import {createRequire} from 'node:module'; import {readFileSync} from 'node:fs'; const rq = createRequire(import.meta.url); export const title = rq('./labels.cjs') + readFileSync(join(dirname(import.meta.url), 'suffix.txt'));",
+      'root/node_modules/fixture/lib/suffix.txt':' dependency',
+      'root/late.mjs':"export const tail = ' async';",
+      'root/names.cjs':"const fs = module.require('node:fs'); module.exports = fs.readdirSync(__dirname, {withFileTypes:true}).find(entry => entry.isFile() && entry.name === 'late.mjs').name;",
+      'root/node_modules/fixture/lib/data.json':'{"suffix":" dependency"}',
+      'root/node_modules/fixture/lib/labels.cjs':"module.exports = 'ZIP';",
+    },
+  };
+  assert.equal((await runtime.getSourceCategories(packaged))[0].name,'ZIP dependency');
+  const drpyZip = {...packaged,id:7,api_kind:'drpy',ext_json:null,
+    local_script_text:"import {title} from 'fixture/labels'; const name = $.require('./names.cjs'); const late = await $.import('./' + name); export default {class_name:title + late.tail,class_url:'zip'};",
+  };
+  assert.equal((await runtime.getSourceCategories(drpyZip))[0].name,'ZIP dependency async');
+  await testRemoteDependencies(source);
+  console.log('QuickJS native port and Drpy ESM/classic, package exports, JSON and CommonJS dependencies passed.');
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

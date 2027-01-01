@@ -204,7 +204,7 @@ async function main() {
   }
   const ordered = await search;
   assert.deepEqual(ordered.map(section => section.source.id), [1, 2, 3]);
-  assert.equal(ordered[0].error, '源超时');
+  assert.equal(ordered[0].error, '请求超时');
 
   requests = new Map();
   sources = Array.from({ length: 12 }, (_, index) => ({ id: index + 1 }));

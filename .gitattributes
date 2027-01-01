@@ -1,0 +1,7 @@
+# Native build files must retain Unix line endings on Windows checkouts.
+*.sh text eol=lf
+*.bash text eol=lf
+*.command text eol=lf
+*.patch text eol=lf
+Makefile text eol=lf
+*.mk text eol=lf

@@ -24,6 +24,10 @@ export interface ParsedMovieSource {
   filterable: boolean;
   ext: unknown;
   raw: Record<string, unknown>;
+  packagedScript?: { runtime: 'javascript' | 'python' | 'drpy'; name: string; path: string; text: string; engine?: string; enginePath?: string; ext?: unknown };
+  packagedArchive?: string;
+  packagedExt?: Record<string, string>;
+  packagedExtFiles?: Record<string, string>;
 }
 
 export interface ParsedTvBoxConfig {
@@ -36,6 +40,8 @@ export interface ParsedTvBoxConfig {
   parseServices?: TvBoxParseService[];
   playbackAdHosts?: string[];
   playbackRules?: TvBoxPlaybackRule[];
+  packageArchives?: Map<string, Uint8Array>;
+  packageScriptFiles?: Record<string, string>;
 }
 
 export interface TvBoxPlaybackRule {
@@ -100,6 +106,11 @@ export interface MovieSourceRecord {
   script_override_json?: string | null;
   script_override_revision?: number;
   local_script_text?: string;
+  local_engine_text?: string;
+  local_engine_path?: string;
+  local_script_path?: string;
+  local_script_bundle_id?: number;
+  local_script_files?: Record<string, string>;
   adapter_pack_name?: string;
   csp_route?: 'gateway' | 'jvm' | 'builtin';
   catalog_mode?: 'detail';

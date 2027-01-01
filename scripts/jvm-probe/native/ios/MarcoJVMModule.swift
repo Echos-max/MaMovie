@@ -50,6 +50,8 @@ public final class MarcoJVMModule: Module {
             MarcoPluginStore.shared.entry(source)
         }
 
+        Function("supportsZipExtFiles") { () -> Bool in true }
+
         AsyncFunction("inspectPlugin") { (location: String, expectedMd5: String) async throws -> String in
             let bytes = try await MarcoPluginStore.read(location, expected: expectedMd5)
             return try MarcoPluginStore.shared.inspect(bytes, expected: expectedMd5) { archive in
@@ -75,7 +77,8 @@ public final class MarcoJVMModule: Module {
             guard ["home", "recommendations", "category", "search", "detail", "playback"].contains(operation) else {
                 throw InvocationError(message: "Unsupported media operation.")
             }
-            return try Self.invoke(archive: archive, className: site.className, extensionValue: site.config,
+            let extensionValue = try Self.zipExtension(site)
+            return try Self.invoke(archive: archive, className: site.className, extensionValue: extensionValue,
                                    operation: operation, first: first, second: second, flag: flag, filters: filters,
                                    values: values, scope: MarcoPluginStore.scope(binding),
                                    subscriptionOrigin: MarcoPluginStore.shared.subscriptionOrigin(MarcoPluginStore.scope(binding)))
@@ -103,6 +106,59 @@ public final class MarcoJVMModule: Module {
             try Self.writeProbeLog(passed ? "passed\n" : "failed\n", named: "csp-source-probe.txt")
         }
         #endif
+    }
+
+    private static func zipExtension(_ site: MarcoPluginStore.Binding) throws -> String {
+        guard let files = site.extFiles, let revision = files.values.min() else { return site.config }
+        guard revision > 0, files.count <= 2048 else {
+            throw InvocationError(message: "Invalid ZIP ext attachment list.")
+        }
+        let prefix = "https://local-spider.invalid/__ext__/"
+        let scope = "\(site.subscriptionId)-\(site.sourceId)-\(revision)"
+        let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let directory = cache
+            .appendingPathComponent("MarcoZipExt", isDirectory: true)
+            .appendingPathComponent(scope, isDirectory: true)
+            .appendingPathComponent("files", isDirectory: true)
+        let allowedRoot = directory.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+        guard allowedRoot.hasPrefix(cache.standardizedFileURL.resolvingSymlinksInPath().path + "/") else {
+            throw InvocationError(message: "Invalid ZIP ext attachment directory.")
+        }
+        let invalidCharacters = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:"))
+        var paths: [String: String] = [:]
+        for key in files.keys {
+            guard key.hasPrefix(prefix) else { throw InvocationError(message: "Invalid ZIP ext attachment URL.") }
+            var url = directory
+            for encoded in key.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false) {
+                guard let name = String(encoded).removingPercentEncoding, !name.isEmpty, name != ".", name != "..",
+                      name.rangeOfCharacter(from: invalidCharacters) == nil else {
+                    throw InvocationError(message: "Invalid ZIP ext attachment path.")
+                }
+                url.appendPathComponent(name)
+            }
+            let local = url.standardizedFileURL.resolvingSymlinksInPath()
+            guard local.path.hasPrefix(allowedRoot),
+                  try local.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                throw InvocationError(message: "ZIP ext attachment is not available.")
+            }
+            paths[key] = url.absoluteString
+        }
+        if let location = paths[site.config] { return location }
+        guard let json = try? JSONSerialization.jsonObject(with: Data(site.config.utf8)) else { return site.config }
+        var changed = false
+        func resolve(_ value: Any, depth: Int = 0) -> Any {
+            guard depth <= 32 else { return value }
+            if let text = value as? String, let path = paths[text] {
+                changed = true
+                return path
+            }
+            if let list = value as? [Any] { return list.map { resolve($0, depth: depth + 1) } }
+            if let object = value as? [String: Any] { return object.mapValues { resolve($0, depth: depth + 1) } }
+            return value
+        }
+        let resolved = resolve(json)
+        guard changed else { return site.config }
+        return String(decoding: try JSONSerialization.data(withJSONObject: resolved), as: UTF8.self)
     }
 
     private static func writeProbeLog(_ text: String, named name: String) throws {

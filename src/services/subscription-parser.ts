@@ -1,3 +1,4 @@
+import { zipScriptTextPath } from './source-adapters/zip-script-modules';
 import type {
   ParsedMovieSource,
   ParsedTvBoxConfig,
@@ -20,6 +21,10 @@ import { fetchTelegramPreview, telegramChannel } from './telegram-channel';
 import { readDepot } from './subscription-depot';
 import { asCatalogConfig } from './jvm-catalog';
 import { gunzipIfNeeded, tryDecodeBase64Config, unpackConfigText } from './config-crypto';
+import { MAX_SUBSCRIPTION_ZIP_SIZE, readSubscriptionZip } from './subscription-zip';
+import { decodeTextDocument, isZipBundle } from './config-decoder';
+import { zipExtUrl } from './source-adapters/zip-ext';
+import { archiveDeclaration } from './source-adapters/csp-archive';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -64,7 +69,7 @@ function identifyApiKind(api: string, key = '', ext?: unknown): TvBoxApiKind {
     return 'python';
   }
 
-  if (/\.(?:jar|dex)(?:$|[?#])/i.test(api)) {
+  if (/\.(?:jar|dex)(?:$|[?#])/i.test(archiveDeclaration(api)?.address ?? '')) {
     return 'java-plugin';
   }
 
@@ -139,7 +144,7 @@ async function readCatPawSubscription(bundle: URL, origin: URL): Promise<ParsedT
   const response = await invokeCatPaw(bundle.href, origin.href, { operation: 'config' });
   const revision = isRecord(response) ? catPawBundleRevision(response.marcoBundleRevision) : undefined;
   const video = isRecord(response) && isRecord(response.video) ? response.video : null;
-  if (!video || !Array.isArray(video.sites)) throw new Error('CatPawOpen 未返回点播配置。');
+  if (!revision || !video || !Array.isArray(video.sites)) throw new Error('CatPawOpen 未返回可验证的点播配置，请升级运行时或重新导入。');
   const isConfigEntry = (entry: Record<string, unknown>) =>
     /配置中心|配置管理|config[\s_-]*center|^settings$/i.test(String(entry.key ?? '')) ||
     /配置中心|配置管理|config[\s_-]*center|^settings$/i.test(String(entry.name ?? ''));
@@ -364,16 +369,21 @@ function playlistConfig(text: string, origin: string | null, headers?: Record<st
   };
 }
 
-export function parseLocalTvBoxConfig(bytes: Uint8Array): ParsedTvBoxConfig {
-  if (bytes.byteLength > MAX_CONFIG_SIZE) throw new Error('订阅文件超过 5 MB。');
+export function parseLocalTvBoxConfig(bytes: Uint8Array, remoteOrigin?: string): ParsedTvBoxConfig {
+  const zipped = isZipBundle(bytes);
+  if (bytes.byteLength > (zipped ? MAX_SUBSCRIPTION_ZIP_SIZE : MAX_CONFIG_SIZE)) {
+    throw new Error(zipped ? '订阅 ZIP 超过 16 MB。' : '订阅文件超过 5 MB。');
+  }
+  const zip = readSubscriptionZip(bytes, MAX_CONFIG_SIZE);
+  const configBytes = zip?.config ?? bytes;
   let text: string;
   try {
-    text = extractConfigText(bytes).replace(/^\uFEFF/, '').trim()
+    text = extractConfigText(configBytes).replace(/^\uFEFF/, '').trim()
       .replace(/^(?:\s*\/\/[^\r\n]*[\r\n])+/, '');
   } catch {
     throw new Error('请选择 UTF-8 编码的 JSON、M3U、TXT 或视频 RSS/Atom 订阅文件。');
   }
-  const playlist = playlistConfig(text, null);
+  const playlist = playlistConfig(text, remoteOrigin ?? null);
   if (playlist) return playlist;
   let input: unknown;
   try {
@@ -381,13 +391,118 @@ export function parseLocalTvBoxConfig(bytes: Uint8Array): ParsedTvBoxConfig {
   } catch {
     throw new Error('请选择 UTF-8 编码的 TVBox、M3U、TXT 或视频 RSS 文件。');
   }
-  const origin = isRecord(input) ? readString(input.configOriginUrl) : null;
-  if (!origin) return parseTvBoxConfig(input);
-  const url = new URL(origin);
-  if (!/^https?:$/.test(url.protocol) || url.username || url.password) {
+  const origin = remoteOrigin ?? (isRecord(input) ? readString(input.configOriginUrl) : null);
+  const url = origin ? new URL(origin) : null;
+  if (url && (!/^https?:$/.test(url.protocol) || url.username || url.password)) {
     throw new Error('configOriginUrl 必须是 HTTP 或 HTTPS 配置地址。');
   }
-  return parseTvBoxConfig(input, url.href);
+  const config = parseTvBoxConfig(input, url?.href);
+  if (zip) bindPackageMembers(config, zip);
+  return config;
+}
+
+function bindPackageMembers(config: ParsedTvBoxConfig, zip: NonNullable<ReturnType<typeof readSubscriptionZip>>) {
+  const members = new Map<string, Uint8Array>();
+  const archives = new Map<string, Uint8Array>();
+  let expanded = 0;
+  let scriptSize = 0;
+  const read = (reference: unknown, limit: number, fromPath?: string) => {
+    if (typeof reference !== 'string') return;
+    const asset = zip.get(reference.trim(), limit, fromPath);
+    if (!asset) return;
+    if (!members.has(asset.path)) {
+      expanded += asset.bytes.length;
+      if (expanded > 32 * 1024 * 1024) throw new Error('订阅 ZIP 引用的资源解压后超过 32 MB。');
+      members.set(asset.path, asset.bytes);
+    }
+    return asset;
+  };
+  const script = (reference: unknown, runtime: 'javascript' | 'python') => {
+    const extension = runtime === 'python' ? /\.py$/i : /\.(?:js|mjs|cjs)$/i;
+    if (typeof reference !== 'string' || !extension.test(reference.trim())) return;
+    const asset = read(reference, 2 * 1024 * 1024);
+    if (!asset) return;
+    const text = decodeUtf8Bytes(asset.bytes).replace(/^\uFEFF/, '');
+    if (!text.trim() || /^\s*<(?:!doctype|html)\b/i.test(text)) throw new Error('ZIP 中的脚本内容无效。');
+    return { name: asset.path.split('/').at(-1)!, path: asset.path, text };
+  };
+  let attachmentSize = 0;
+  for (const site of config.sites) {
+    if (site.apiKind === 'csp-plugin' || site.apiKind === 'java-plugin') {
+      const declaration = archiveDeclaration(site.apiKind === 'java-plugin' ? site.raw.api : site.raw.jar);
+      const asset = declaration && read(declaration.address, MAX_SUBSCRIPTION_ZIP_SIZE);
+      if (asset) {
+        archives.set(asset.path, asset.bytes);
+        site.packagedArchive = asset.path;
+      }
+    }
+    const declaration = isRecord(site.raw.script) ? site.raw.script : null;
+    const runtime = declaration?.runtime ?? site.apiKind;
+    const entry = declaration?.url ?? site.raw.api;
+    if (runtime === 'drpy') {
+      const rule = script(declaration?.rule ?? site.ext, 'javascript');
+      const engine = rule && script(entry, 'javascript');
+      if (rule && engine) site.packagedScript = { ...rule, runtime: 'drpy', engine: engine.text, enginePath: engine.path };
+    } else if (runtime === 'javascript' || runtime === 'python') {
+      const pythonExt = !declaration && /^py_/i.test(site.api);
+      const file = script(pythonExt ? site.ext : entry, runtime);
+      if (file) site.packagedScript = { ...file, runtime, ext: pythonExt ? undefined : declaration?.ext ?? site.ext };
+    }
+    if (site.packagedScript) {
+      scriptSize += site.packagedScript.text.length + (site.packagedScript.engine?.length ?? 0);
+      if (scriptSize > 16 * 1024 * 1024) throw new Error('ZIP 中的脚本绑定超过大小限制。');
+    }
+    const attachments: Record<string, string> = Object.create(null);
+    const attachmentFiles: Record<string, string> = Object.create(null);
+    function bindExt(value: unknown, fromPath?: string, depth = 0): unknown {
+      if (depth > 24) return value;
+      if (Array.isArray(value)) return value.map(item => bindExt(item, fromPath, depth + 1));
+      if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) =>
+        [key, bindExt(item, fromPath, depth + 1)]));
+      if (typeof value !== 'string' || !value || value.length > 512) return value;
+      const asset = read(value, MAX_SUBSCRIPTION_ZIP_SIZE, fromPath);
+      if (!asset) return value;
+      const key = zipExtUrl(asset.path);
+      if (Object.hasOwn(attachmentFiles, key)) return key;
+      attachmentFiles[key] = asset.path;
+      archives.set(asset.path, asset.bytes);
+      if (/\.(?:bin|dex|jar|so|zip|png|jpe?g|gif|webp|pdf|db|sqlite3?)$/i.test(asset.path) ||
+          asset.bytes.length > 2 * 1024 * 1024) return key;
+      let body: string;
+      try { body = decodeTextDocument(asset.bytes); } catch { return key; }
+      if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(body)) return key;
+      attachments[key] = body;
+      if (/^\s*[\[{]/.test(body)) {
+        let decoded: unknown;
+        try { decoded = parseConfigJson(body); } catch { /* Preserve non-JSON text. */ }
+        if (decoded !== undefined) body = JSON.stringify(bindExt(decoded, asset.path, depth + 1));
+      }
+      attachmentSize += body.length;
+      if (attachmentSize > 24 * 1024 * 1024) throw new Error('ZIP 中的 ext 附件绑定超过大小限制。');
+      attachments[key] = body;
+      return key;
+    }
+    const extIsEntry = site.packagedScript && (site.apiKind === 'drpy' || /^py_/i.test(site.api));
+    if (!extIsEntry) site.ext = bindExt(site.ext);
+    if (site.packagedScript) site.packagedScript.ext = bindExt(site.packagedScript.ext);
+    if (declaration && !site.packagedScript) site.raw = { ...site.raw, script: { ...declaration, ext: bindExt(declaration.ext) } };
+    if (Object.keys(attachmentFiles).length) {
+      site.packagedExt = attachments;
+      site.packagedExtFiles = attachmentFiles;
+      site.raw = { ...site.raw, ext: site.ext };
+    }
+  }
+  if (archives.size) config.packageArchives = archives;
+  if (config.sites.some(site => site.packagedScript)) {
+    const files: Record<string, string> = Object.create(null);
+    let remaining = 8 * 1024 * 1024;
+    for (const path of zip.paths.filter(path => zipScriptTextPath.test(path))) {
+      const asset = zip.readPath(path, Math.min(remaining, 2 * 1024 * 1024))!;
+      remaining -= asset.bytes.length;
+      files[path] = decodeUtf8Bytes(asset.bytes).replace(/^\uFEFF/, '');
+    }
+    config.packageScriptFiles = files;
+  }
 }
 
 export async function fetchAndParseTvBoxConfig(
@@ -465,7 +580,9 @@ export async function fetchAndParseTvBoxConfig(
       Accept: 'application/json, text/plain, */*',
       'User-Agent': subscriptionUserAgent,
       ...input.headers,
-    }, controller.signal, MAX_CONFIG_SIZE);
+    }, controller.signal, MAX_SUBSCRIPTION_ZIP_SIZE);
+    if (isZipBundle(bytes)) return parseLocalTvBoxConfig(bytes, originUrl);
+    if (bytes.byteLength > MAX_CONFIG_SIZE) throw new Error('订阅文件超过 5 MB。');
     const text = extractConfigText(bytes).replace(/^\uFEFF/, '').trim();
     const normalizedText = text.replace(/^(?:\s*\/\/[^\r\n]*[\r\n])+/, '').trim();
     const playlist = playlistConfig(normalizedText, originUrl, input.headers);

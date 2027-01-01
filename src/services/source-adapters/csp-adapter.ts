@@ -21,6 +21,7 @@ import type {
 import { getCspPort, getCspPortMissingReason, type CspPortAdapter } from './csp-port-registry';
 import { resolveYingxiaPortScriptUrl } from './yingxia-port-manifest';
 import { bundledCspPort } from './csp-jvm-port';
+import { cspJvmUnavailableReason } from './csp-jvm-plugins';
 import { gatewayCspPort } from './gateway-csp-port';
 import { isCspJarId, withCspJarFallback } from './csp-lite-fallback';
 
@@ -84,12 +85,19 @@ function requirePort(source: MovieSourceRecord, entryId?: string) {
       throw new Error('此条目来自 JAR。请从当前片源重新打开影片。');
     }
     const jar = bundledCspPort(source);
-    if (!jar) throw new Error('此条目来自 JAR，请重新启用对应 JVM 插件。');
+    if (!jar) throw new Error(cspJvmUnavailableReason(source) ?? '此条目来自 JAR，请重新启用对应 JVM 插件。');
     return withCspJarFallback(jar, jar, true);
   }
   const port = resolvePort(source);
-  if (!port) throw new Error(getCspPortMissingReason(source.api));
+  if (!port) throw new Error(missingPortReason(source));
   return port;
+}
+
+function missingPortReason(source: MovieSourceRecord) {
+  if (source.csp_route === 'gateway') return '已指定 Spider 网关，请确认网关已连接并支持该片源。';
+  if (source.csp_route === 'builtin') return '此片源暂无匹配的内置规则。';
+  return cspJvmUnavailableReason(source) ?? (source.csp_route === 'jvm'
+    ? '已指定本机 JVM，请先安装匹配的开发包并信任对应插件。' : getCspPortMissingReason(source.api));
 }
 
 export const cspAdapter: MovieSourceAdapter = {
@@ -102,9 +110,7 @@ export const cspAdapter: MovieSourceAdapter = {
   getCapabilities(source): SourceCapabilities {
     const port = resolvePort(source);
     if (!port) {
-      const reason = source.csp_route === 'gateway' ? '已指定 Spider 网关，请确认网关已连接并支持该片源。'
-        : source.csp_route === 'jvm' ? '已指定本机 JVM，请先安装匹配的开发包并信任对应插件。'
-          : source.csp_route === 'builtin' ? '此片源暂无匹配的内置规则。' : getCspPortMissingReason(source.api);
+      const reason = missingPortReason(source);
       return {
         catalog: { status: 'pending', reason: `${reason}（catalog）` },
         search: { status: 'pending', reason: `${reason}（search）` },

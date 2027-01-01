@@ -1,12 +1,29 @@
 import { getDatabase } from './database';
 import type { SourceCheckResult } from './source-check';
 import type { MovieSourceRuntimeEntry } from './source-library';
+import { activePacks } from './adapter-packs';
+import { effectiveScriptSource } from './script-extension-config';
+import { gatewayVerificationRevision } from './spider-gateway';
+import { pluginState } from './source-adapters/csp-jvm-plugins';
 
 export type SourceVerification = SourceCheckResult & { checkedAt?: string };
 
-function revision({ source, runtime, capabilities }: MovieSourceRuntimeEntry) {
+export function sourceVerificationRevision({ source, runtime, capabilities, subscriptionEnabled }: MovieSourceRuntimeEntry) {
+  let pack: string | undefined;
+  let route = source.csp_route;
+  let plugin: string | undefined;
+  try {
+    const effective = effectiveScriptSource(source);
+    pack = effective.adapter_pack_name;
+    route = effective.csp_route;
+    if (effective.api_kind === 'csp-plugin' && route !== 'builtin' && route !== 'gateway') {
+      plugin = pluginState(effective)?.fingerprint;
+    }
+  } catch { /* Native module may be unavailable; the next check will re-evaluate. */ }
   return JSON.stringify([
-    source.subscription_synced_at, source.script_override_revision, source.csp_route,
+    2, source.subscription_synced_at, source.script_override_revision, source.enabled, subscriptionEnabled,
+    source.searchable, source.search_enabled, source.quick_search, source.filterable, route, pack, plugin,
+    gatewayVerificationRevision(), activePacks().filter(p => p.enabled).map(p => [p.id,p.updatedAt]),
     runtime.adapterId, capabilities.catalog.status, capabilities.search.status,
     capabilities.detail.status, capabilities.playback.status,
   ]);
@@ -18,7 +35,7 @@ export async function readSourceVerifications(entries: MovieSourceRuntimeEntry[]
   const rows = await db.getAllAsync<{ source_id: number; revision: string; checked_at: string; result: string }>(
     'SELECT source_id, revision, checked_at, result FROM source_verification',
   );
-  const revisions = new Map(entries.map(entry => [entry.source.id, revision(entry)]));
+  const revisions = new Map(entries.map(entry => [entry.source.id, sourceVerificationRevision(entry)]));
   const result: Record<number, SourceVerification> = {};
   for (const row of rows) {
     if (revisions.get(row.source_id) !== row.revision) continue;
@@ -41,5 +58,5 @@ export async function saveSourceVerification(entry: MovieSourceRuntimeEntry, che
     VALUES (?, ?, ?, ?) ON CONFLICT(source_id) DO UPDATE SET
     revision = excluded.revision, checked_at = excluded.checked_at, result = excluded.result
     WHERE source_verification.checked_at <= excluded.checked_at`,
-  entry.source.id, revision(entry), checkedAt, JSON.stringify({ status, stage, summary, details }));
+  entry.source.id, sourceVerificationRevision(entry), checkedAt, JSON.stringify({ status, stage, summary, details }));
 }

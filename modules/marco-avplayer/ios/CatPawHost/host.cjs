@@ -2,15 +2,22 @@
 
 const { createServer } = require('node:http');
 const { once } = require('node:events');
-const { renameSync, writeFileSync, readFileSync, realpathSync, watch } = require('node:fs');
+const { renameSync, writeFileSync, readFileSync, realpathSync, mkdirSync, existsSync, watch } = require('node:fs');
 const { networkInterfaces } = require('node:os');
 const path = require('node:path');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 
 const maxBody = 8 * 1024 * 1024;
 const spiderPath = /^\/spider\/[\w.%~-]+\/\d+$/;
-const operations = new Set(['home', 'category', 'search', 'detail', 'play', 'settings']);
+const operations = new Set(['home', 'homeVod', 'category', 'search', 'detail', 'play', 'settings']);
 const mediaGraceMs = 2 * 60 * 1000;
+
+class UpstreamResponseError extends Error {
+  constructor(status) {
+    super('CatPawOpen request failed');
+    this.status = status;
+  }
+}
 
 async function readText(stream, limit = maxBody) {
   const chunks = [];
@@ -49,9 +56,18 @@ async function runBundle() {
     server.listen = (...args) => listen(0, '127.0.0.1', args.find(argument => typeof argument === 'function'));
     return server;
   };
-  const plugin = require(workerData.bundle);
+  const profile = workerData.bundle.slice(0, -4) + '.data';
+  mkdirSync(profile, { recursive: true });
+  process.env.NODE_PATH = profile;
+  globalThis.catDartServerPort = () => 0;
+  const configFile = workerData.bundle.slice(0, -4) + '.config.cjs';
+  const configExport = existsSync(configFile) ? require(configFile) : {};
+  const config = configExport?.default ?? configExport;
+  const loaded = require(workerData.bundle);
+  const plugin = typeof loaded?.start === 'function' ? loaded : loaded?.default;
+  if (!plugin) throw new Error('CatPawOpen export is missing');
   if (typeof plugin.start !== 'function') throw new Error('CatPawOpen start() is missing');
-  await plugin.start({});
+  await plugin.start(config);
   if (!server) throw new Error('CatPawOpen HTTP server is missing');
   if (!server.listening) await once(server, 'listening');
   const port = server.address().port;
@@ -188,7 +204,7 @@ function startHost(control, token) {
         const site = input.site;
         if (!instance.initialized.has(site)) {
           instance.initialized.set(site, send(site + '/init', {}).then(({status}) => {
-            if (status >= 400 && status !== 404) throw new Error('CatPawOpen initialization failed');
+            if (status >= 400 && status !== 404) throw new UpstreamResponseError(status);
           }).catch(error => { instance.initialized.delete(site); throw error; }));
         }
         await instance.initialized.get(site);
@@ -214,8 +230,9 @@ function startHost(control, token) {
         return { url };
       }
       const response = config ? await send('/config', undefined, signal) : await send(`${input.site}/${input.operation}`, input.params ?? {}, signal);
-      if (input.operation === 'search' && (response.status === 404 || !response.text.trim())) return { list: [] };
-      if (response.status < 200 || response.status >= 300) throw new Error(`CatPawOpen returned HTTP ${response.status}`);
+      if (['search', 'homeVod'].includes(input.operation) &&
+          (response.status === 404 || (response.status >= 200 && response.status < 300 && !response.text.trim()))) return { list: [] };
+      if (response.status < 200 || response.status >= 300) throw new UpstreamResponseError(response.status);
       return input.operation === 'play'
         ? playbackPayload(response.text, port, () => { instance.mediaUntil = Date.now() + mediaGraceMs; })
         : JSON.parse(response.text);
@@ -236,8 +253,13 @@ function startHost(control, token) {
       const result = await invoke(input, controller.signal);
       if (response.destroyed) return;
       response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result));
-    } catch {
-      if (!response.destroyed) response.writeHead(502).end('CatPawOpen request failed');
+    } catch (error) {
+      if (!response.destroyed) {
+        if (error instanceof UpstreamResponseError && error.status >= 400 && error.status <= 599) {
+          response.setHeader('X-Marco-Upstream-Status', String(error.status));
+        }
+        response.writeHead(502).end('CatPawOpen request failed');
+      }
     } finally { active--; }
   });
   function publish(port, wake) {

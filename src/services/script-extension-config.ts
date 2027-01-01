@@ -4,6 +4,7 @@ import { scriptByteLength } from './source-adapters/script-download';
 import { asCspSource } from './source-adapters/csp-jvm-plugins';
 import { dataSource, isFormat, isEndpoint, isRouteMode, validateDataExtension, type DataMode, type RouteMode } from './data-extension';
 import { activePacks, packSource } from './adapter-packs';
+import { readZipExtAssets } from './source-adapters/zip-ext';
 
 export type ScriptRuntime = 'javascript' | 'python' | 'drpy' | DataMode | RouteMode;
 export function isScript(runtime: string): runtime is 'javascript' | 'python' | 'drpy' {
@@ -100,6 +101,22 @@ function declaredExtension(source: MovieSourceRecord): ScriptExtension | undefin
 
 export function effectiveScriptSource(source: MovieSourceRecord): MovieSourceRecord {
   const override = readScriptOverride(source);
+  if (!override?.enabled) {
+    const raw = parse(source.raw_json);
+    const file = object(raw.marcoPackageScript);
+    if (typeof file.name === 'string' && typeof file.text === 'string' &&
+        (file.runtime === 'javascript' || file.runtime === 'python' || file.runtime === 'drpy')) {
+      return {
+        ...source, api: 'https://local-spider.invalid/' + (typeof file.path === 'string' ? file.path : file.name)
+          .split('/').map(encodeURIComponent).join('/'), api_kind: file.runtime,
+        site_type: 3, ext_json: JSON.stringify(file.ext ?? null), local_script_text: file.text,
+        local_engine_text: typeof file.engine === 'string' ? file.engine : undefined,
+        local_engine_path: typeof file.enginePath === 'string' ? file.enginePath : undefined,
+        local_script_path: typeof file.path === 'string' ? file.path : undefined,
+        local_script_bundle_id: typeof raw.marcoPackageScriptBundleId === 'number' ? raw.marcoPackageScriptBundleId : undefined,
+      };
+    }
+  }
   const extension = override?.enabled ? override : declaredExtension(source);
   if (!extension) {
     const normalized = asCspSource(source);
@@ -123,6 +140,7 @@ export function effectiveScriptSource(source: MovieSourceRecord): MovieSourceRec
     return mapped;
   }
   const ext = extension.runtime === 'drpy' ? extension.rule : extension.ext;
+  const assets = override?.enabled ? {} : readZipExtAssets(source);
   // Script hosts can differ from a subscription's original provider. Keep its
   // credentials and custom headers out of requests made by the replacement.
   return {
@@ -131,7 +149,7 @@ export function effectiveScriptSource(source: MovieSourceRecord): MovieSourceRec
     api_kind: extension.runtime,
     site_type: 3,
     ext_json: ext === undefined ? null : JSON.stringify(ext),
-    raw_json: '{}',
+    raw_json: JSON.stringify({ marcoPackageExt: Object.keys(assets).length ? assets : undefined }),
     local_script_text: extension.localFile?.text.replace(/^\uFEFF/, ''),
   };
 }

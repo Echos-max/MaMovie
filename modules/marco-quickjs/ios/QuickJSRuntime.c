@@ -519,6 +519,28 @@ fail:
     return NULL;
 }
 
+static const char marco_zip_module_root[] = "https://local-spider.invalid/";
+
+static JSValue marco_module_helper(JSContext *context, const char *name,
+                                       const char *first, const char *second)
+{
+    JSValue global = JS_GetGlobalObject(context);
+    JSValue function = JS_GetPropertyStr(context, global, name);
+    JS_FreeValue(context, global);
+    if (JS_IsException(function)) return function;
+    if (!JS_IsFunction(context, function)) {
+        JS_FreeValue(context, function);
+        return JS_UNDEFINED;
+    }
+    JSValue args[] = { JS_NewString(context, first), second ? JS_NewString(context, second) : JS_UNDEFINED };
+    JSValue result = JS_IsException(args[0]) || JS_IsException(args[1])
+        ? JS_EXCEPTION : JS_Call(context, function, JS_UNDEFINED, second ? 2 : 1, args);
+    JS_FreeValue(context, args[0]);
+    JS_FreeValue(context, args[1]);
+    JS_FreeValue(context, function);
+    return result;
+}
+
 static char *marco_module_normalize(
     JSContext *context,
     const char *module_base_name,
@@ -557,6 +579,35 @@ static char *marco_module_normalize(
             snprintf(path, sizeof(path), "assets://js/lib/%s", module_name + 2);
             return js_strdup(context, path);
         }
+    }
+    if (module_base_name && strncmp(module_base_name, marco_zip_module_root, sizeof(marco_zip_module_root) - 1) == 0) {
+        JSValue resolved = marco_module_helper(context, "__marcoResolveZipModule", module_name, module_base_name);
+        if (JS_IsException(resolved)) return NULL;
+        if (JS_IsString(resolved)) {
+            const char *url = JS_ToCString(context, resolved);
+            char *result = NULL;
+            if (url && strncmp(url, marco_zip_module_root, sizeof(marco_zip_module_root) - 1) == 0) {
+                result = js_strdup(context, url);
+            } else if (url) {
+                JS_ThrowTypeError(context, "ZIP module resolver returned an invalid address.");
+            }
+            if (url) JS_FreeCString(context, url);
+            JS_FreeValue(context, resolved);
+            return result;
+        }
+        JS_FreeValue(context, resolved);
+    }
+    if (module_base_name) {
+        JSValue redirected = marco_module_helper(context, "__marcoResolveRedirectedImport", module_name, module_base_name);
+        if (JS_IsException(redirected)) return NULL;
+        if (JS_IsString(redirected)) {
+            const char *url = JS_ToCString(context, redirected);
+            char *result = url ? js_strdup(context, url) : NULL;
+            if (url) JS_FreeCString(context, url);
+            JS_FreeValue(context, redirected);
+            return result;
+        }
+        JS_FreeValue(context, redirected);
     }
     if (marco_is_absolute_module_url(module_name)) {
         combined = marco_copy_string(module_name, strlen(module_name));
@@ -632,6 +683,17 @@ static char *marco_module_normalize(
     return result;
 }
 
+static int marco_set_module_metadata(JSContext *context, JSModuleDef *module, const char *url)
+{
+    JSValue metadata = JS_GetImportMeta(context, module);
+    if (JS_IsException(metadata)) return -1;
+    JSValue value = JS_NewString(context, url);
+    int result = JS_IsException(value)
+        ? -1 : JS_DefinePropertyValueStr(context, metadata, "url", value, JS_PROP_C_W_E);
+    JS_FreeValue(context, metadata);
+    return result;
+}
+
 static JSModuleDef *marco_module_loader(
     JSContext *context,
     const char *module_name,
@@ -643,6 +705,8 @@ static JSModuleDef *marco_module_loader(
     JSValue response = JS_UNDEFINED;
     JSValue ok_value = JS_UNDEFINED;
     JSValue body_value = JS_UNDEFINED;
+    JSValue meta_value = JS_UNDEFINED;
+    const char *meta_url = NULL;
     const char *body = NULL;
     size_t body_length = 0;
     JSValue compiled = JS_UNDEFINED;
@@ -669,7 +733,26 @@ static JSModuleDef *marco_module_loader(
         JS_ThrowTypeError(context, "Bundled ES Module is unavailable: %s", module_name);
         goto cleanup;
     }
-    request_argument = JS_NewString(context, module_name);
+    if (strncmp(module_name, marco_zip_module_root, sizeof(marco_zip_module_root) - 1) == 0) {
+        body_value = marco_module_helper(context, "__marcoReadZipModule", module_name, NULL);
+        if (JS_IsException(body_value)) goto cleanup;
+        if (JS_IsString(body_value)) goto compile_body;
+        JS_FreeValue(context, body_value);
+        body_value = JS_UNDEFINED;
+        JSValue global = JS_GetGlobalObject(context);
+        JSValue package = JS_GetPropertyStr(context, global, "__marcoZipModules");
+        JS_FreeValue(context, global);
+        if (JS_IsObject(package)) body_value = JS_GetPropertyStr(context, package, module_name);
+        JS_FreeValue(context, package);
+        if (JS_IsException(body_value)) goto cleanup;
+        if (JS_IsString(body_value)) goto compile_body;
+        JS_ThrowTypeError(context, "ZIP ES Module dependency not found: %s", module_name);
+        goto cleanup;
+    }
+    JSValue checked = marco_module_helper(context, "__marcoRememberRemoteModule", module_name, NULL);
+    if (JS_IsException(checked)) goto cleanup;
+    request_argument = JS_IsString(checked) ? JS_DupValue(context, checked) : JS_NewString(context, module_name);
+    JS_FreeValue(context, checked);
     if (JS_IsException(request_argument)) goto cleanup;
     JSValue options = JS_NewObject(context);
     if (JS_IsException(options)) goto cleanup;
@@ -688,7 +771,13 @@ static JSModuleDef *marco_module_loader(
     if (remaining_ms < 1) remaining_ms = 1;
     JS_SetPropertyStr(context, options, "timeoutMs", JS_NewInt32(context, (int32_t)remaining_ms));
     JSValue global_object = JS_GetGlobalObject(context);
-    JSValue default_headers = JS_GetPropertyStr(context, global_object, "__marcoDefaultHeaders");
+    JSValue default_headers = JS_GetPropertyStr(context, global_object, "__marcoDependencyHeaders");
+    if (JS_IsObject(default_headers)) {
+        JS_SetPropertyStr(context, options, "cookies", JS_FALSE);
+    } else {
+        JS_FreeValue(context, default_headers);
+        default_headers = JS_GetPropertyStr(context, global_object, "__marcoDefaultHeaders");
+    }
     if (JS_IsObject(default_headers)) {
         JS_SetPropertyStr(context, options, "headers", JS_DupValue(context, default_headers));
     }
@@ -710,6 +799,20 @@ static JSModuleDef *marco_module_loader(
         if (error_text != NULL) JS_FreeCString(context, error_text);
         JS_FreeValue(context, error_value);
         goto cleanup;
+    }
+    JSValue final_value = JS_GetPropertyStr(context, response, "url");
+    if (JS_IsString(final_value)) {
+        const char *final_url = JS_ToCString(context, final_value);
+        if (final_url) {
+            meta_value = marco_module_helper(context, "__marcoRememberRemoteModule", module_name, final_url);
+            JS_FreeCString(context, final_url);
+        }
+    }
+    JS_FreeValue(context, final_value);
+    if (JS_IsException(meta_value)) goto cleanup;
+    if (JS_IsString(meta_value)) {
+        meta_url = JS_ToCString(context, meta_value);
+        if (!meta_url) goto cleanup;
     }
     body_value = JS_GetPropertyStr(context, response, "body");
 compile_body:
@@ -734,6 +837,10 @@ compile_body:
         goto cleanup;
     }
     module = (JSModuleDef *)JS_VALUE_GET_PTR(compiled);
+    if (marco_set_module_metadata(context, module, meta_url ? meta_url : module_name) < 0) {
+        module = NULL;
+        goto cleanup;
+    }
     session->module_bytes_loaded += body_length;
     session->module_count_loaded++;
     JS_FreeValue(context, compiled);
@@ -741,6 +848,8 @@ compile_body:
 
 cleanup:
     if (body != NULL) JS_FreeCString(context, body);
+    if (meta_url) JS_FreeCString(context, meta_url);
+    JS_FreeValue(context, meta_value);
     JS_FreeValue(context, request_argument);
     JS_FreeValue(context, response);
     JS_FreeValue(context, ok_value);
@@ -1080,10 +1189,12 @@ static MarcoQuickJSStatus marco_quickjs_evaluate_internal(
             );
         } else {
             JSModuleDef *module_definition = (JSModuleDef *)JS_VALUE_GET_PTR(compiled_module);
-            evaluation_result = JS_EvalFunction(
-                session->context,
-                compiled_module
-            );
+            if (marco_set_module_metadata(session->context, module_definition, filename) < 0) {
+                JS_FreeValue(session->context, compiled_module);
+                evaluation_result = JS_EXCEPTION;
+            } else {
+                evaluation_result = JS_EvalFunction(session->context, compiled_module);
+            }
             if (!JS_IsException(evaluation_result)) {
                 JSValue module_namespace = JS_GetModuleNamespace(
                     session->context,

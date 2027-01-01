@@ -1,4 +1,5 @@
-import { decodeUtf8Bytes, MAX_CONFIG_SIZE } from './subscription-parser';
+import { decodeUtf8Bytes } from './subscription-parser';
+import { MAX_SUBSCRIPTION_ZIP_SIZE } from './subscription-zip';
 import { MAX_LOCAL_SCRIPT_SIZE } from './script-extension-config';
 
 export async function pickSourceFile(type: string[], budget: number) {
@@ -26,7 +27,7 @@ export async function pickSourceFile(type: string[], budget: number) {
 }
 
 export function pickSubscriptionFile() {
-  return pickSourceFile(['*/*'], MAX_CONFIG_SIZE);
+  return pickSourceFile(['*/*'], MAX_SUBSCRIPTION_ZIP_SIZE);
 }
 
 export async function pickScriptFile() {

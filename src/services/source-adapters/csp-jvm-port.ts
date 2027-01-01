@@ -1,7 +1,8 @@
 import type { MovieSourceRecord } from '../../types/subscription';
+import { checkSourceOperation } from '../source-operation';
 import { resolveCspArchive } from './csp-archive';
 import type { CspPortAdapter } from './csp-port-registry';
-import { ensurePluginState, isCspPluginPreparable, pluginState } from './csp-jvm-plugins';
+import { cspPreparationState, ensurePluginState, isCspPluginPreparable, pluginState } from './csp-jvm-plugins';
 export { setCspJvmModuleLoader, type CspJvmModule } from './csp-jvm-plugins';
 
 const operations: Record<string, string> = {
@@ -12,7 +13,9 @@ const operations: Record<string, string> = {
 async function loadOperations() {
   const { createCatVodOperations } = await import('./javascript-spider-adapter');
   return createCatVodOperations(async (source, action) => {
+    checkSourceOperation(source);
     const state = pluginState(source) ?? await ensurePluginState(source);
+    checkSourceOperation(source);
     if (!state) throw new Error('当前片源未启用匹配的 CSP 插件。');
     return action(async ([method], args) => {
       const operation = operations[method];
@@ -28,7 +31,9 @@ async function loadOperations() {
       if (operation === 'search') [first, flag, second] = args as [string, boolean, string];
       if (operation === 'detail') values = [String(args[0])];
       if (operation === 'playback') [first, second, values] = args as [string, string, string[]];
+      checkSourceOperation(source);
       const result = await state.invoke(operation, first, second, flag, filters, values);
+      checkSourceOperation(source);
       try { return JSON.parse(result) as unknown; } catch { return result; }
     });
   }, source => {
@@ -47,9 +52,11 @@ export function bundledCspPort(source: MovieSourceRecord): Required<CspPortAdapt
   const state = pluginState(source);
   const preparable = isCspPluginPreparable(source);
   if (!state && !preparable) return;
+  const preparation = cspPreparationState(source);
   const supported = { status: 'supported' as const,
-    reason: state?.origin === 'device' ? '已匹配本机可信插件，实际功能以调用结果为准。'
-      : preparable ? '首次使用时会校验并准备订阅插件，实际功能以调用结果为准。' : null };
+    reason: state?.origin === 'device' ? '已匹配本机可信插件，尚需按功能实测。'
+      : preparation?.phase === 'failed' || preparation?.phase === 'checking' ? preparation.summary
+      : preparable ? '可尝试准备插件，未验证目录、搜索、详情及播放。' : null };
   return {
     getCapabilities: () => ({
       catalog: supported, detail: supported, playback: supported,

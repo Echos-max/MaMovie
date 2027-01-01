@@ -18,6 +18,7 @@ final class MarcoPluginStore {
         let archiveUrl: String
         let md5: String
         let config: String
+        let extFiles: [String: Int]?
         let subscriptionOrigin: String?
     }
 

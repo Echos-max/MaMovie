@@ -1,3 +1,7 @@
+import { checkSourceOperation, operationTimeout, sourceOperation } from '../source-operation';
+import { installZipJavaScript, zipScriptFiles } from './zip-script-modules';
+import { installZipExt } from './zip-ext';
+import { remoteScriptDependencies } from './remote-script-dependencies';
 import { resolveVodPayload } from './vod-playback-resolver';
 import { downloadSpiderScript } from './script-download';
 import { sourceCategories, categoryAliases } from './source-categories';
@@ -19,6 +23,7 @@ import type {
   SourceCapabilities,
 } from '../../types/source-adapter';
 import { createQuickJSRuntimeSession, isQuickJSNativeAvailable } from '../script-runtimes/quickjs-runtime';
+import { bindSourceQuickJS } from './source-quickjs-operation';
 import { resolveSourceScriptUrl } from '../source-script-url';
 
 const SCRIPT_TIMEOUT_MS = 60_000;
@@ -131,7 +136,7 @@ async function loadScript(source: MovieSourceRecord): Promise<ScriptCacheEntry> 
   const url = await resolveSourceScriptUrl(source);
   const { script, url: finalUrl } = source.local_script_text
     ? { script: source.local_script_text, url }
-    : await downloadSpiderScript(url, requestHeaders(source), 'JavaScript Spider', SCRIPT_MAX_SIZE);
+    : await downloadSpiderScript(url, requestHeaders(source), 'JavaScript Spider', SCRIPT_MAX_SIZE, operationTimeout(source, 15000), sourceOperation(source)?.signal);
   // Redirected entry URL determines relative imports and poster/playback URLs.
   const requestedPath = url.pathname;
   const isModule = !/\.cjs$/i.test(requestedPath) && (
@@ -329,8 +334,10 @@ async function runSpider<T>(
   source: MovieSourceRecord,
   action: (call: (methodNames: string[], args: unknown[]) => Promise<unknown>) => Promise<T>,
 ): Promise<T> {
+  checkSourceOperation(source);
   const { script, isModule, moduleURL } = await loadScript(source);
-  const session = await createQuickJSRuntimeSession();
+  checkSourceOperation(source);
+  const session = bindSourceQuickJS(source, await createQuickJSRuntimeSession());
 
   try {
     await session.execute(
@@ -339,8 +346,16 @@ async function runSpider<T>(
        globalThis.__marcoDefaultHeaders = ${toJsonLiteral(configuredHeaders(source))};`,
       { timeoutMs: SCRIPT_TIMEOUT_MS },
     );
+    await installZipExt(source, code => session.execute(code, { timeoutMs: SCRIPT_TIMEOUT_MS }));
     await session.execute(quickJSHelpers + QUICKJS_SPIDER_COMPATIBILITY_BOOTSTRAP, { timeoutMs: SCRIPT_TIMEOUT_MS });
-    await session.execute(quickJSBundledHost, { timeoutMs: SCRIPT_TIMEOUT_MS });
+    await session.execute(quickJSBundledHost + remoteScriptDependencies, { timeoutMs: SCRIPT_TIMEOUT_MS });
+    const files = await zipScriptFiles(source);
+    if (files) {
+      await installZipJavaScript(files, code => session.execute(code, { timeoutMs: SCRIPT_TIMEOUT_MS }));
+      await session.execute(`globalThis.__marcoZipRequire(${toJsonLiteral(moduleURL ?? source.api)});`, { timeoutMs: SCRIPT_TIMEOUT_MS });
+    } else if (moduleURL && !moduleURL.startsWith('https://local-spider.invalid/')) {
+      await session.execute(`globalThis.__marcoInstallRemoteDependencies(${toJsonLiteral(moduleURL)}, false);`, { timeoutMs: SCRIPT_TIMEOUT_MS });
+    }
     if (isModule) {
       if (!moduleURL) throw new Error('ES Module Spider 缺少有效的入口 URL。');
       await session.executeModule(script, moduleURL, { timeoutMs: SCRIPT_TIMEOUT_MS }).catch(error => {
@@ -405,6 +420,7 @@ async function runSpider<T>(
     };
 
     const result = await action(call);
+    checkSourceOperation(source);
     const local = await session.execute('globalThis.__marcoLocalEntries()', { timeoutMs: 1000 }).catch(() => null);
     if (Array.isArray(local) && local.length <= 64 && JSON.stringify(local).length <= 65536
         && local.every(pair => Array.isArray(pair) && pair.length === 2 && pair.every(v => typeof v === 'string'))) {
@@ -712,7 +728,7 @@ export function createCatVodOperations(
 
     async getPlayback(source, episode): Promise<PlaybackResult> {
       const result = normalizeSpiderResult(await invokeSpider(source, (call) =>
-        call(['playerContent', 'play'], [episode.lineName ?? episode.lineId ?? '', episode.url, []]),
+        call(['playerContent', 'player', 'play'], [episode.lineName ?? episode.lineId ?? '', episode.url, []]),
       ));
 
       if (typeof result === 'string') {

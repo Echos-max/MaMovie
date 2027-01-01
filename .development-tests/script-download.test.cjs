@@ -30,6 +30,12 @@ async function main() {
   await assert.rejects(run(), /为空/);
   global.fetch = async () => ({ ok: false, status: 503 });
   await assert.rejects(run(), /503/);
+  global.fetch = async () => ({ ok: true, url: 'http://example.test/entry.js', text: async () => 'export{}' });
+  await assert.rejects(run(), /不安全/);
+  global.fetch = async () => new Response('export{}', {status:200});
+  assert.equal((await run()).script,'export{}');
+  global.fetch = async () => new Response('x'.repeat(21),{status:200});
+  await assert.rejects(run(), /超过/);
   global.fetch = async () => ({ ok: true, url: 'file:///entry.js', text: async () => 'export{}' });
   await assert.rejects(run(), /HTTP\/HTTPS/);
   global.fetch = async (_, init) => new Promise((_, reject) =>

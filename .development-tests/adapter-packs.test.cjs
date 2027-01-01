@@ -30,6 +30,7 @@ const { rememberPlayback, playbackForRoute, releasePlayback } = require('../src/
 const { parseLocalTvBoxConfig } = require('../src/services/subscription-parser.ts');
 const { jvmSampleFile, catalogJar, catalogDex } = require('../src/services/jvm-catalog.ts');
 const { resolveCspArchive } = require('../src/services/source-adapters/csp-archive.ts');
+const { setCatPawRuntimeLoader } = require('../src/services/script-runtimes/catpaw-runtime.ts');
 const source = { id:3, subscription_id:8, api_kind:'csp-plugin', api:'csp_ExampleStation',
   site_key:'fixture', site_type:3, enabled:1, name:'纪录片', raw_json:'{"jar":"./station.jar","private":"skip"}',
   ext_json:'{"region":"CN"}', subscription_config_origin_url:'https://provider.example/config/a.json', searchable:1, filterable:1 };
@@ -87,10 +88,53 @@ async function main() {
   assert.equal(chosen.api_kind,'drpy');
   assert.equal(chosen.local_script_text,script);
   assert.equal(chosen.ext_json,source.ext_json);
-  const py = packs.packSource({...source,api:'csp_Second',name:'体育台'},[installed]);
+  const attachment = 'https://local-spider.invalid/__ext__/settings.json';
+  const zipSource = {...source, ext_json:JSON.stringify(attachment),raw_json:JSON.stringify({
+    marcoPackageExt:{[attachment]:'{"category":"tv"}'},headers:{Authorization:'original-secret'},
+  })};
+  const zipMapped = packs.packSource(zipSource,[installed]);
+  assert.equal(zipMapped.ext_json,zipSource.ext_json);
+  assert.deepEqual(JSON.parse(zipMapped.raw_json).marcoPackageExt,{[attachment]:'{"category":"tv"}'});
+  assert.doesNotMatch(zipMapped.raw_json,/original-secret/);
+  const py = packs.packSource({...zipSource,api:'csp_Second',name:'体育台'},[installed]);
   assert.equal(py.api_kind,'python');
   assert.deepEqual(JSON.parse(py.ext_json),{type:2});
+  assert.equal(JSON.parse(py.raw_json).marcoPackageExt,undefined);
   assert.equal(packs.packSource({...source,api_kind:'http-api'},[installed]),undefined);
+  const catRule = {
+    kind:'catpaw', matchApis:[source.api], matchSiteKey:source.site_key,
+    sourceOrigin:source.subscription_config_origin_url, scriptUrl:'https://sources.example.test/index.js.md5',
+    catPawSite:'/spider/fixture/3',
+  };
+  const catPack = packs.parseAdapterPack({...pack,rules:[catRule,{...catRule,id:'peer',matchSiteKey:'peer'}]});
+  assert.equal(packs.packSource(source,[catPack]),undefined);
+  let configChecks = 0;
+  setCatPawRuntimeLoader(() => ({available:()=>true,invoke:async(address,scope,input)=>{
+    assert.equal(address,catRule.scriptUrl);
+    assert.equal(scope,catRule.sourceOrigin);
+    assert.equal(JSON.parse(input).operation,'config');
+    configChecks++;
+    return JSON.stringify({marcoBundleRevision:'b'.repeat(64),video:{sites:[{type:3,api:catRule.catPawSite}]}});
+  }}));
+  const preparedCatPack = await packs.prepareAdapterPack(catPack);
+  assert.equal(configChecks,1);
+  const mappedCat = packs.packSource({...source,subscription_parse_services_json:'[{"url":"https://parser.example/private"}]'},[preparedCatPack]);
+  assert.equal(mappedCat.api_kind,'catpaw');
+  assert.equal(mappedCat.ext_json,null);
+  assert.equal(mappedCat.subscription_parse_services_json,null);
+  assert.equal(JSON.parse(mappedCat.raw_json).catPawRevision,'b'.repeat(64));
+  assert.equal(JSON.parse(mappedCat.raw_json).catPawOpen,catRule.catPawSite);
+  assert.doesNotMatch(mappedCat.raw_json,/private|station\.jar/);
+  assert.equal(packs.packSource({...source,site_key:'other'},[preparedCatPack]),undefined);
+  assert.equal(packs.packSource({...source,subscription_config_origin_url:'https://other.example/config.json'},[preparedCatPack]),undefined);
+  await assert.rejects(packs.prepareAdapterPack(packs.parseAdapterPack({...pack,
+    rules:[{...catRule,catPawSite:'/spider/missing/3'}]})), /未声明/);
+  assert.throws(()=>packs.parseAdapterPack({...pack,rules:[{...catRule,matchApis:['csp_Example*']}]}),/精确 CSP/);
+  setCatPawRuntimeLoader(() => null);
+  assert.equal(packs.hasUnavailableCatPawPack(source,[preparedCatPack]),true);
+  assert.equal(packs.hasUnavailableCatPawPack({...source,site_key:'other'},[preparedCatPack]),false);
+  assert.equal(packs.packSource(source,[preparedCatPack]),undefined);
+  assert.equal(packs.packSource(source,[preparedCatPack,installed]).api_kind,'drpy');
   assert.throws(()=>packs.parseAdapterPack({...pack,rules:[{kind:'js', matchApis:['csp_A*B'],inlineScript:'x'}]}),/无效/);
   assert.throws(()=>packs.parseAdapterPack({...pack,rules:[{kind:'js',matchNamePattern:'(a+)+',inlineScript:'x'}]}),/简化/);
   await assert.rejects(packs.prepareAdapterPack({...installed,rules:[{...installed.rules[0],inlineScript:'tampered'}]}),/校验失败/);
@@ -114,6 +158,10 @@ async function main() {
   await gateway.checkGateway(base+'/one','example',true);
   assert.equal(gateway.gatewaySettings().enabled,true);
   assert.equal(gateway.gatewaySettings().token,undefined);
+  const firstRevision = gateway.gatewayVerificationRevision();
+  assert.match(firstRevision,/^[a-z0-9-]+$/);
+  assert.ok(!firstRevision.includes('example'));
+  assert.equal(gateway.gatewaySettings().verificationId,undefined);
   const guard = {...source,api:'csp_ExampleGuard'};
   assert.equal(gateway.gatewayAvailable(guard),false);
   await gateway.checkGateway(base+'/other','');
@@ -121,6 +169,7 @@ async function main() {
   native = true;
   await gateway.checkGateway(base+'/one','',true);
   assert.equal(gateway.gatewayAvailable(guard),true);
+  assert.notEqual(gateway.gatewayVerificationRevision(),firstRevision);
   const duboku = {...source,api:'csp_WexAiDuBoKuGuard',ext_json:null};
   assert.deepEqual(cspAdapter.getCapabilities(duboku).playback,{status:'supported',reason:null});
   assert.match(cspAdapter.getCapabilities({...duboku,csp_route:'gateway'}).playback.reason,/网关/);

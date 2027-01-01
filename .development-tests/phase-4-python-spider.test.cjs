@@ -101,6 +101,8 @@ class DemoSpider(Spider):
         return {'list': [{'vod_id': ids[0], 'vod_name': '详情', 'vod_play_from': '主线', 'vod_play_url': '第1集$https://media.example.test/a.m3u8'}]}
     def playerContent(self, flag, video_id, vip_flags):
         return {'url': video_id}
+    def play(self, flag, video_id):
+        return {'url': video_id}
 
 spider = DemoSpider()
 `;
@@ -133,6 +135,44 @@ assert json.loads(home)['extension'] == 'extension-token'
 category = __marco_call(['categoryContent'], ['1', '2', True, {'area': '日本'}])
 assert json.loads(category)['list'][0]['vod_id'] == '1'
 search = __marco_call(['searchContent'], ['关键词', True, '3'])
+_marco_zip_files.update({'pkg/helper.py': 'from .data import value', 'pkg/data.py': 'value = 42'})
+__marco_install_zip('pkg/main.py')
+from .helper import value as zip_value
+assert zip_value == 42
+_marco_zip_files['pkg/data.json'] = '{"ok":true}'
+assert json.load(open('./data.json'))['ok']
+assert open('zip:/pkg/data.json','rb').read() == b'{"ok":true}'
+_marco_zip_files.update({
+    'pkg/lib/__init__.py': 'label = open("labels/names.txt").read()',
+    'pkg/lib/labels/names.txt': 'package resource',
+})
+from . import lib
+from importlib.resources import files
+import pkgutil
+assert lib.label == 'package resource'
+assert files(lib).joinpath('labels', 'names.txt').read_text() == 'package resource'
+assert pkgutil.get_data(lib.__name__, 'labels/names.txt') == b'package resource'
+_marco_zip_files.update({
+    'pkg/vendor/helperzip/__init__.py': 'from .formatting import value',
+    'pkg/vendor/helperzip/formatting.py': 'value = "vendored"',
+    'pkg/vendor/helperzip-1.4.0.dist-info/METADATA': 'Name: HelperZip\nVersion: 1.4.0\n',
+    'pkg/vendor/combinedzip/first.py': 'value = 1',
+    'lib/combinedzip/second.py': 'value = 2',
+})
+import helperzip, combinedzip.first, combinedzip.second
+assert helperzip.value == 'vendored'
+assert combinedzip.first.value + combinedzip.second.value == 3
+from importlib.metadata import distribution, version
+assert version('helperzip') == '1.4.0'
+assert distribution('HelperZip').locate_file('helperzip/formatting.py').read_text() == 'value = "vendored"'
+try: open('../../outside')
+except FileNotFoundError: pass
+else: raise AssertionError('unexpected ZIP escape')
+ext_url = 'https://local-spider.invalid/__ext__/test.json'
+_marco_zip_ext[ext_url] = '{"ok":true}'
+assert _marco_http_request('GET', ext_url).json() == {'ok': True}
+assert _marco_http_request('POST', ext_url).status_code == 405
+assert json.loads(__marco_call(['missing', 'play'], ['line', 'https://media.example.test/a.m3u8', []]))['url'].endswith('/a.m3u8')
 assert json.loads(search)['list'][0]['quick'] is True
 response = requests.Session()
 response.headers['X-Session'] = 'session-header'
@@ -192,6 +232,7 @@ __marco_restore_local(json.loads(snapshot))
 assert spider.getCache('saved') == {'test':'电影'}
 __marco_destroy()
 __marco_restore_modules()
+assert '_marco_zip.pkg.helper' not in sys.modules
 assert 'lxml.etree' not in sys.modules and 'lxml.html' not in sys.modules
 print('PYTHON_BOOTSTRAP_OK')
 `;
@@ -202,8 +243,101 @@ print('PYTHON_BOOTSTRAP_OK')
   assert.match(result.stdout, /PYTHON_BOOTSTRAP_OK/);
 }
 
+function testRemotePythonDependencies() {
+  const text = fs.readFileSync(path.join(root, 'src/services/source-adapters/python-spider-adapter.ts'), 'utf8');
+  const bootstrap = text.match(/const PYTHON_COMPATIBILITY_BOOTSTRAP = String\.raw`([\s\S]*?)\n`/)[1];
+  const harness = bootstrap + '\n' + String.raw`
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from collections import Counter
+hits = Counter()
+headers_seen = []
+routes = {
+    '/entry/helper.py': 'from .nested import value',
+    '/entry/nested.py': 'value = 42',
+    '/entry/unique_remote_simple.py': 'message = "absolute"',
+    '/entry/unique_remote_pkg/__init__.py': None,
+    '/moved/unique_remote_pkg/__init__.py': 'from .worker import label',
+    '/moved/unique_remote_pkg/worker.py': 'label = "redirected"',
+    '/entry/unique_remote_bad.py': '<html>bad</html>',
+    '/entry/unique_remote_oversize.py': 'x' * (2 * 1024 * 1024 + 2),
+    '/entry/unique_remote_redirect.py': None,
+}
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        hits[self.path] += 1
+        headers_seen.append(dict(self.headers))
+        if self.path == '/entry/unique_remote_pkg/__init__.py':
+            self.send_response(302)
+            self.send_header('Location', '/moved/unique_remote_pkg/__init__.py')
+            self.end_headers()
+            return
+        if self.path == '/entry/unique_remote_redirect.py':
+            self.send_response(302)
+            self.send_header('Location', 'file:///should-not-read.py')
+            self.end_headers()
+            return
+        if self.path not in routes:
+            self.send_response(404)
+            self.end_headers()
+            return
+        body = routes[self.path].encode('utf-8')
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args): pass
+
+server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+thread = threading.Thread(target=server.serve_forever, daemon=True)
+thread.start()
+try:
+    url = 'http://127.0.0.1:%s/entry/main.py' % server.server_port
+    __marco_set_default_headers({'Authorization': 'secret', 'Cookie': 'secret', 'X-Api-Key': 'secret', 'User-Agent': 'marco-test'})
+    __marco_load_script('from .helper import value\nimport unique_remote_pkg\nclass Spider:\n def homeContent(self): return {"value": value, "label": unique_remote_pkg.label}', url, '')
+    assert json.loads(__marco_call(['homeContent'], [])) == {'value': 42, 'label': 'redirected'}
+    from .helper import value
+    assert value == 42
+    import unique_remote_simple
+    assert unique_remote_simple.message == 'absolute'
+    assert hits['/entry/unique_remote_simple.py'] == 1
+    unavailable_stdlib = 'posix' if os.name == 'nt' else 'winreg'
+    before = sum(hits.values())
+    try: __import__(unavailable_stdlib)
+    except ImportError: pass
+    assert sum(hits.values()) == before
+    assert hits['/entry/helper.py'] == 1
+    assert hits['/moved/unique_remote_pkg/worker.py'] == 1
+    assert all('Authorization' not in h and 'Cookie' not in h and 'X-Api-Key' not in h for h in headers_seen)
+    assert all(h.get('User-Agent') == 'marco-test' for h in headers_seen)
+    for name in ('unique_remote_bad', 'unique_remote_oversize', 'unique_remote_redirect', 'unique_remote_not_found'):
+        try: __import__(name)
+        except ImportError: pass
+        else: raise AssertionError('invalid remote dependency accepted: ' + name)
+        assert name not in sys.modules
+    __marco_destroy()
+    __marco_restore_modules()
+    assert '_marco_remote' not in sys.modules
+    assert '_marco_remote.helper' not in sys.modules
+    assert 'unique_remote_simple' not in sys.modules
+    assert 'unique_remote_pkg' not in sys.modules
+    assert 'unique_remote_pkg.worker' not in sys.modules
+    assert _marco_remote_finder not in sys.meta_path
+    print('REMOTE_PYTHON_OK')
+finally:
+    server.shutdown()
+    server.server_close()
+`;
+  const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+  const result = spawnSync(python, ['-X', 'utf8', '-'], { input: harness, encoding: 'utf8', timeout: 30000 });
+  if (result.error) throw result.error;
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /REMOTE_PYTHON_OK/);
+}
+
 async function main() {
   await testBootstrapOnHostPython();
+  testRemotePythonDependencies();
   const { pythonSpiderAdapter } = require(path.join(root, 'src/services/source-adapters/python-spider-adapter.ts'));
   pythonScript = 'class Spider: pass';
   const record = source();

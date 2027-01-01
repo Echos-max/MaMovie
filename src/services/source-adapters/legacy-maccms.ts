@@ -36,7 +36,7 @@ export function legacyMacCms(base:URL):CspPortAdapter {
   async function read(source:MovieSourceRecord, path:string) {
     const url = safeAddress(path,origin);
     if (!url || new URL(url).origin !== base.origin) throw new Error('无效的旧版 MacCMS 站内链接。');
-    const reply = await fetchText(url,mediaHeaders(source,{},origin,url,origin));
+    const reply = await fetchText(url,mediaHeaders(source,{},origin,url,origin),undefined,source);
     if (new URL(reply.url).origin !== base.origin) throw new Error('旧版 MacCMS 站点发生跨域跳转。');
     return reply;
   }

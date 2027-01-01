@@ -1,7 +1,10 @@
+import { attachOperationAbort, checkSourceOperation, sourceOperation, sourceRequestBudget } from '../source-operation';
+import { readBoundedSourceText } from '../source-response';
 import type { MovieSourceRecord } from '../../types/subscription';
 import type { MovieFilterDefinition, MovieItem, MovieQuery, LegacyMovieCategoryKey } from '../../types/source-adapter';
 import type { CspPortAdapter } from './csp-port-registry';
 import { SourceCache } from './source-cache';
+import { readZipExt } from './zip-ext';
 import { readMovieFields } from '../movie-identity';
 import { resolveSourceHttpUrl } from '../source-http-url';
 import { ikanbotPort } from './ikanbot-csp-port';
@@ -35,6 +38,15 @@ const publicApi = 'api.bilibili.com';
 const pendingLists = new Map<string, Promise<Row>>();
 const recentLists = new Map<string, { expires: number; data: Row }>();
 const waiting: (() => void)[] = [];
+const scopes = new WeakMap<AbortSignal, number>();
+let nextScope = 0;
+function pendingKey(url: string, source: MovieSourceRecord) {
+  const signal = sourceOperation(source)?.signal;
+  if (!signal) return url;
+  let id = scopes.get(signal);
+  if (id === undefined) { id = ++nextScope; scopes.set(signal,id); }
+  return url + '|' + id;
+}
 let running = 0;
 let backoffUntil = 0;
 let blockedStatus = 0;
@@ -49,15 +61,25 @@ function pausePublicApi(response: Response) {
   }
 }
 
-async function publicRequest(url: URL): Promise<Row> {
-  if (running >= 2) await new Promise<void>(resolve => waiting.push(resolve));
+async function publicRequest(url: URL, source: MovieSourceRecord): Promise<Row> {
+  checkSourceOperation(source);
+  if (running >= 2) await new Promise<void>((resolve,reject) => {
+    let detach = () => {};
+    const grant = () => { detach(); resolve(); };
+    waiting.push(grant);
+    detach = attachOperationAbort(sourceOperation(source)?.signal, () => {
+      const index = waiting.indexOf(grant);
+      if (index >= 0) { waiting.splice(index,1); reject(new Error('cancelled')); }
+    });
+  });
   else running++;
   try {
+    checkSourceOperation(source);
     if (backoffUntil > Date.now()) {
       const seconds = Math.ceil((backoffUntil - Date.now()) / 1000);
       throw new Error(`站点限制请求 HTTP ${blockedStatus}，请 ${seconds} 秒后重试。`);
     }
-    const response = await loadJson(url, biliOrigin);
+    const response = await loadJson(url, biliOrigin, source);
     return row(response.data ?? response.result);
   } finally {
     const next = waiting.shift();
@@ -66,24 +88,23 @@ async function publicRequest(url: URL): Promise<Row> {
   }
 }
 
-async function loadJson(url: URL, referer: string): Promise<Row> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
+async function loadJson(url: URL, referer: string, source: MovieSourceRecord): Promise<Row> {
+  const { controller, dispose } = sourceRequestBudget(source, 12000);
   try {
     const response = await fetch(url.toString(), {
       signal: controller.signal, headers: { Accept: 'application/json', Referer: referer },
     });
     if (url.hostname === publicApi && (response.status === 412 || response.status === 429)) pausePublicApi(response);
     if (!response.ok) throw new Error(`${url.hostname} HTTP ${response.status}`);
-    const body = await response.text();
-    if (body.length > 5 * 1024 * 1024) throw new Error('影视源响应超过 5 MB。');
+    const body = await readBoundedSourceText(response,5 * 1024 * 1024,'影视源响应超过 5 MB。');
+    checkSourceOperation(source);
     const result = row(JSON.parse(body));
     if (result.code != null && Number(result.code) !== 0) {
       throw new Error(text(result.message) || `接口返回错误 ${result.code}`);
     }
     return result;
   } finally {
-    clearTimeout(timer);
+    dispose();
   }
 }
 
@@ -108,7 +129,7 @@ const douban: CspPortAdapter = {
     const url = new URL(`rexxar/api/v2/subject_collection/${code}/items`, doubanOrigin);
     url.searchParams.set('start', String((page - 1) * count));
     url.searchParams.set('count', String(count));
-    const result = await loadJson(url, doubanOrigin);
+    const result = await loadJson(url, doubanOrigin, source);
     const items = rows(result.subject_collection_items ?? result.items).flatMap(item => {
       const id = text(item.id);
       const title = text(item.title);
@@ -181,7 +202,9 @@ async function getBiliMenu(source: MovieSourceRecord): Promise<BiliMenu> {
       return menu;
     }
     const endpoint = webUrl(typeof ext === 'string' ? ext : row(ext).json ?? row(ext).url);
-    const config = endpoint ? await loadJson(new URL(endpoint), biliOrigin) : row(ext);
+    const attachment = endpoint ? readZipExt(source, endpoint) : undefined;
+    const config = attachment !== undefined ? row(JSON.parse(attachment))
+      : endpoint ? await loadJson(new URL(endpoint), biliOrigin, source) : row(ext);
     const topics = rows(config.class ?? config.classes).map(entry => ({
       value: text(entry.type_id ?? entry.id), label: text(entry.type_name ?? entry.name),
     })).filter(option => option.value && option.label && option.value !== 'peizhi' && !option.label.includes('配置'));
@@ -207,31 +230,35 @@ async function getBiliMenu(source: MovieSourceRecord): Promise<BiliMenu> {
     menus.set(source, menu);
     return menu;
   } catch {
+    checkSourceOperation(source);
     // Use a site-specific topic when an optional category document is offline.
     return fallback();
   }
 }
 
-async function biliData(path: string, params: Record<string, string>) {
+async function biliData(path: string, params: Record<string, string>, source: MovieSourceRecord) {
+  checkSourceOperation(source);
   const url = resolveSourceHttpUrl('/' + path, 'https://api.bilibili.com/');
   for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
-  if (path.endsWith('/playurl')) return publicRequest(url);
+  if (path.endsWith('/playurl')) return publicRequest(url, source);
   const key = url.href;
   const now = Date.now();
   for (const [name, item] of recentLists) if (item.expires <= now) recentLists.delete(name);
   const cached = recentLists.get(key);
   if (cached) return cached.data;
-  const pending = pendingLists.get(key);
+  const scopedKey = pendingKey(key, source);
+  const pending = pendingLists.get(scopedKey);
   if (pending) return pending;
-  const request = publicRequest(url).then(data => {
+  const request = publicRequest(url, source).then(data => {
+    checkSourceOperation(source);
     if (recentLists.size >= 12) {
       const first = recentLists.keys().next();
       if (!first.done) recentLists.delete(first.value);
     }
     recentLists.set(key, { data, expires: Date.now() + 15000 });
     return data;
-  }).finally(() => pendingLists.delete(key));
-  pendingLists.set(key, request);
+  }).finally(() => pendingLists.delete(scopedKey));
+  pendingLists.set(scopedKey, request);
   return request;
 }
 
@@ -259,8 +286,8 @@ function biliSeasonItems(source: MovieSourceRecord, results: unknown): MovieItem
   return items;
 }
 
-async function biliSeasonDetail(item: MovieItem) {
-  const data = await biliData('pgc/view/web/season', { season_id: item.id.slice(2) });
+async function biliSeasonDetail(source: MovieSourceRecord, item: MovieItem) {
+  const data = await biliData('pgc/view/web/season', { season_id: item.id.slice(2) }, source);
   const episodes = rows(data.episodes).flatMap(episode => {
     const epId = text(episode.id);
     if (!/^\d+$/.test(epId) || Number(episode.status) !== 2 || Number(row(episode.rights).area_limit) !== 0) return [];
@@ -303,7 +330,7 @@ async function biliSearch(source: MovieSourceRecord, keyword: string, page: numb
   if (!keyword.trim()) throw new Error('请输入搜索关键词。');
   const data = await biliData('x/web-interface/search/type', {
     search_type: 'video', keyword: keyword.trim(), page: String(page), ...filters,
-  });
+  }, source);
   const items = biliItems(source, data.result);
   return { page, items, hasMore: items.length > 0 && page < Number(data.numPages) };
 }
@@ -338,13 +365,13 @@ const bili: CspPortAdapter = {
       const order = query.filters?.order;
       if (order === '2' || order === '4') params.order = order;
       if (category === 'bili-tv' && query.filters?.season_status === '1') params.season_status = '1';
-      const data = await biliData('pgc/season/index/result', params);
+      const data = await biliData('pgc/season/index/result', params, source);
       const items = biliSeasonItems(source, data.list);
       return { items, page, hasMore: items.length > 0 && Number(data.has_next) === 1 };
     }
     if (category === popularId && hasPopularMenu) {
       const size = Math.min(50, Math.max(1, Math.floor(query.pageSize || 20)));
-      const data = await biliData('x/web-interface/popular', { pn: String(page), ps: String(size) });
+      const data = await biliData('x/web-interface/popular', { pn: String(page), ps: String(size) }, source);
       const items = biliItems(source, data.list);
       return { items, page, hasMore: items.length > 0 && data.no_more === false };
     }
@@ -374,7 +401,7 @@ const bili: CspPortAdapter = {
     if (known.length) return { items: known, page, hasMore: false };
     const result = await biliData('x/web-interface/search/type', {
       search_type: 'media_ft', keyword, page: String(page),
-    });
+    }, source);
     const items = biliSeasonItems(source, result.result);
     if (items.length || page > 1) return { items, page, hasMore: page < Number(result.numPages) };
     terms.add(normalized);
@@ -383,8 +410,8 @@ const bili: CspPortAdapter = {
     return biliSearch(source, keyword, page);
   },
   async getDetail(source, item) {
-    if (/^ss\d+$/.test(item.id)) return biliSeasonDetail(item);
-    const data = await biliData('x/web-interface/view', { bvid: item.id });
+    if (/^ss\d+$/.test(item.id)) return biliSeasonDetail(source, item);
+    const data = await biliData('x/web-interface/view', { bvid: item.id }, source);
     const episodes = rows(data.pages).flatMap((part, index) => {
       const cid = text(part.cid);
       if (!/^\d+$/.test(cid)) return [];
@@ -394,12 +421,12 @@ const bili: CspPortAdapter = {
     return { ...item, sourceId: source.id, title: text(data.title) || item.title,
       overview: text(data.desc) || item.remarks, posterUrl: webUrl(data.pic) || item.posterUrl, episodes };
   },
-  async getPlayback(_, episode) {
+  async getPlayback(source, episode) {
     if (episode.lineId === 'bili-series') {
       if (!/^ep\d+$/.test(episode.id) || episode.url !== biliOrigin + 'bangumi/play/' + episode.id) {
         throw new Error('无效的哔哩哔哩剧集网页。');
       }
-      const data = await biliData('pgc/player/web/playurl', { ep_id: episode.id.slice(2), qn: '64', fnval: '1' });
+      const data = await biliData('pgc/player/web/playurl', { ep_id: episode.id.slice(2), qn: '64', fnval: '1' }, source);
       if (Number(data.is_drm || 0) || Number(data.is_preview || 0) || Number(data.error_code || 0)) {
         throw new Error('该集未开放完整的普通媒体播放。');
       }
@@ -410,7 +437,7 @@ const bili: CspPortAdapter = {
     }
     const [bvid, cid] = episode.url.split(':');
     if (!/^BV[a-zA-Z0-9]+$/.test(bvid) || !/^\d+$/.test(cid)) throw new Error('无效的视频分集。');
-    const data = await biliData('x/player/playurl', { bvid, cid, qn: '64', fnval: '1', platform: 'html5' });
+    const data = await biliData('x/player/playurl', { bvid, cid, qn: '64', fnval: '1', platform: 'html5' }, source);
     const list = rows(data.durl);
     const url = webUrl(list[0]?.url);
     if (!url || list.length !== 1) throw new Error('此视频没有可直接播放的单段地址。');

@@ -20,6 +20,7 @@ Module._load = function(request,...rest) {
   return oldLoad.call(this, request,...rest);
 };
 const {checkSource, describeCheckError} = require('../src/services/source-check.ts');
+const {sourceOperation} = require('../src/services/source-operation.ts');
 const {checkSubscriptionBeforeImport} = require('../src/services/subscription-preflight.ts');
 Module._load = oldLoad;
 
@@ -49,6 +50,20 @@ async function main() {
   assert.equal(JSON.stringify(verified).includes('private'),false);
   assert.equal(steps[0].details.length,0);
   assert(verified.details.some(value=>value.includes('第2集 · HLS')));
+  const b2 = {name:'EP02', lineId:'b', url:'private-episode-id'};
+  runtime.getSourceMovieDetail = async (_, movie) => ({title:movie.title, episodes:[a1,a2,b1,b2]});
+  runtime.getSourcePlayback = async (_, episode) => {
+    if (episode === a2) throw new Error('fetch failed: HTTP 500 https://example.test/?token=SECRET');
+    assert.equal(episode,b2);
+    return {url:'https://example.test/alternate.m3u8'};
+  };
+  const alternate = await checkSource(entry,controls);
+  assert.equal(alternate.status,'media');
+  assert(alternate.details.some(value=>value.includes('接口返回 HTTP 500')));
+  assert(alternate.details.some(value=>value.includes('EP02 · HLS')));
+  assert.doesNotMatch(JSON.stringify(alternate),/SECRET|private-episode-id/);
+  runtime.getSourceMovieDetail = async (_, movie) => ({title:movie.title, episodes:[a1,b1,a2]});
+  runtime.getSourcePlayback = async () => ({url:'https://example.test/media.m3u8'});
   const makeSite = (siteKey, apiKind, api) => ({
     siteKey, name: siteKey, apiKind, api, searchable: true, quickSearch: false, filterable: true, raw: {}, ext: null,
   });
@@ -74,10 +89,15 @@ async function main() {
   const malformed=await checkSource(entry,controls);
   assert.equal(malformed.status,'incomplete');
   assert(malformed.details.includes('搜索本次未返回'));
-  runtime.getSourcePlayback=async()=>new Promise(()=>{});
+  let receivedAbort = false;
+  runtime.getSourcePlayback=async(source, _episode, options)=>new Promise((_,reject)=>{
+    assert.equal(options.allowWebPage,true);
+    sourceOperation(source).signal.addEventListener('abort',()=>{receivedAbort=true;reject(new Error('cancelled'));},{once:true});
+  });
   const timeout=await checkSource(entry,{...controls,timeoutMs:10});
   assert.equal(timeout.status,'incomplete');
   assert.match(timeout.summary,/超时/);
+  assert.equal(receivedAbort,true);
   let keep=true;
   runtime.getSourceCatalog=async()=>{keep=false;return {items:[item]}};
   runtime.getSourceMovieDetail=async()=>{throw new Error('unexpected after cancel')};
@@ -89,6 +109,23 @@ async function main() {
   assert.equal(describeCheckError(new Error('HTTP 503 https://example.test/?secret=private')),'接口返回 HTTP 503');
   assert.equal(describeCheckError(new Error('java.lang.UnsatisfiedLinkError: arbitrary secret')),'需要 Android 原生库');
   assert.equal(describeCheckError(new Error("Expected URL scheme 'http' or 'https' for null/a-token")),'插件缺少服务地址配置');
+  const { readBoundedSourceText } = require('../src/services/source-response.ts');
+  const { fetchText } = require('../src/services/source-adapters/rule-request.ts');
+  const { withSourceOperation } = require('../src/services/source-operation.ts');
+  await assert.rejects(readBoundedSourceText(new Response('123456789'), 8, 'oversize'), /oversize/);
+  await assert.rejects(readBoundedSourceText({headers:new Headers(),text:async()=>String.fromCharCode(0x4e2d).repeat(3)},8,'oversize'), /oversize/);
+  const originalFetch = global.fetch;
+  const controller = new AbortController();
+  let requestCancelled = false;
+  global.fetch = async (_,options)=>new Promise((_,reject)=>options.signal.addEventListener('abort',()=>{
+    requestCancelled=true;reject(new Error('cancelled'));
+  },{once:true}));
+  try {
+    const pending=fetchText('https://example.test/rule',{},undefined,withSourceOperation(entry.source,{signal:controller.signal}));
+    controller.abort();
+    await assert.rejects(pending);
+    assert.equal(requestCancelled,true);
+  } finally {global.fetch=originalFetch;}
   console.log('片源检测通过，覆盖分集、网页区分、停用、取消、超时和错误脱敏。');
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

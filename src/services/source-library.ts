@@ -25,8 +25,10 @@ export function sourceLibraryVersion(entries: MovieSourceRuntimeEntry[]) {
     activePacks().filter(pack => pack.enabled).map(pack => [pack.id, pack.updatedAt]),
     entries.map(({ source, runtime, capabilities, subscriptionName }) => [
       source.subscription_id, source.id, source.name, source.site_key, source.subscription_synced_at,
-      source.pinned, source.custom_group, subscriptionName,
-      source.script_override_revision, runtime.adapterId, capabilities.catalog.status, capabilities.playback.status,
+      source.pinned, source.custom_group, subscriptionName, source.enabled,
+      source.searchable, source.search_enabled, source.quick_search, source.filterable, source.csp_route,
+      source.script_override_revision, runtime.adapterId, capabilities.catalog.status, capabilities.search.status,
+      capabilities.detail.status, capabilities.playback.status,
     ]),
   ]);
 }

@@ -1,6 +1,7 @@
 import { getDatabase } from './database';
 import { normalizeSubscriptionUrl } from './subscription-url';
-import { readScriptOverride, validateScriptExtension, type ScriptOverride } from './script-extension-config';
+import { listAdapterPacks } from './adapter-packs';
+import { effectiveScriptSource, readScriptOverride, validateScriptExtension, type ScriptOverride } from './script-extension-config';
 import { fetchAndParseTvBoxConfig, parseLocalTvBoxConfig } from './subscription-parser';
 import { playbackSettingsJson } from './source-adapters/parse-services';
 import { SubscriptionDepot, type DepotEntry } from './subscription-depot';
@@ -27,8 +28,8 @@ function scheduleCspPluginPreparation(subscriptionId: number): void {
     try {
       const record = await getSubscriptionById(subscriptionId);
       if (!record?.enabled) return;
-      const sources = await listMovieSources(subscriptionId);
-      await prepareCspPlugins(sources.filter(source => source.api_kind === 'csp-plugin' && source.enabled === 1));
+      const [sources] = await Promise.all([listMovieSources(subscriptionId), listAdapterPacks()]);
+      await prepareCspPlugins(sources.filter(source => source.enabled === 1).map(effectiveScriptSource));
     } catch {
       // The source remains usable on installations without the native JVM
       // module. User-triggered inspection reports a concrete error when needed.
@@ -70,6 +71,18 @@ async function replaceMovieSources(
   subscriptionId: number,
   config: ParsedTvBoxConfig,
 ): Promise<void> {
+  await database.runAsync('DELETE FROM subscription_archives WHERE subscription_id = ?', subscriptionId);
+  await database.runAsync('DELETE FROM subscription_script_bundles WHERE subscription_id = ?', subscriptionId);
+  const scriptBundle = config.packageScriptFiles ? await database.runAsync(
+    'INSERT INTO subscription_script_bundles (subscription_id, files_json) VALUES (?, ?)',
+    subscriptionId, JSON.stringify(config.packageScriptFiles),
+  ) : undefined;
+  const archiveIds = new Map<string, number>();
+  for (const [path, bytes] of config.packageArchives ?? []) {
+    const result = await database.runAsync('INSERT INTO subscription_archives (subscription_id, bytes) VALUES (?, ?)',
+      subscriptionId, bytes);
+    archiveIds.set(path, result.lastInsertRowId);
+  }
   // 使用 UPSERT 更新已有站点，保留稳定的 movie_sources.id。
   // 观看记录以 source_id 关联；刷新时不应因为重建源记录而丢失关联。
   for (let index = 0; index < config.sites.length; index += 1) {
@@ -111,7 +124,13 @@ async function replaceMovieSources(
       site.quickSearch ? 1 : 0,
       site.filterable ? 1 : 0,
       JSON.stringify(site.ext),
-      JSON.stringify(site.raw),
+      JSON.stringify({ ...site.raw, marcoPackageScript: site.packagedScript,
+        marcoPackageExt: site.packagedExt,
+        marcoPackageExtFiles: site.packagedExtFiles ? Object.fromEntries(
+          Object.entries(site.packagedExtFiles).map(([url, path]) => [url, archiveIds.get(path)]),
+        ) : undefined,
+        marcoPackageScriptBundleId: site.packagedScript ? scriptBundle?.lastInsertRowId : undefined,
+        marcoPackageArchiveId: archiveIds.get(site.packagedArchive ?? '') }),
       index,
     );
   }

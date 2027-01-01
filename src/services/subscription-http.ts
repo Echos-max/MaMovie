@@ -75,7 +75,7 @@ export async function fetchSourceFile<T>(
 export function requestSubscription(input: URL, headers: Record<string, string>, signal: AbortSignal, limit: number) {
   return fetchSourceFile(input, headers, signal, async (response, origin) => {
     if (!response.ok) throw new Error(`订阅请求失败，HTTP ${response.status}。`);
-    const bytes = await readSubscriptionBytes(response, limit, '订阅文件超过 5 MB，暂不支持导入。');
+    const bytes = await readSubscriptionBytes(response, limit, '订阅下载超过大小限制。');
     return { bytes, origin };
   });
 }

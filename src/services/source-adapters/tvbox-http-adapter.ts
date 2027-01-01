@@ -1,4 +1,6 @@
+import { attachOperationAbort, checkSourceOperation, operationTimeout, sourceOperation } from '../source-operation';
 import { forwardedSiteHeaders, requestT4 } from './t4-request';
+import { readBoundedSourceText } from '../source-response';
 import { isVodMediaUrl, resolveVodPayload } from './vod-playback-resolver';
 import { sourceCategories, categoryAliases } from './source-categories';
 import { spiderFilters } from './spider-filters';
@@ -512,8 +514,10 @@ class TvBoxHttpClient {
       }
     }
 
+    checkSourceOperation(source);
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const timeout = setTimeout(() => controller.abort(), operationTimeout(source, REQUEST_TIMEOUT_MS));
+    const detach = attachOperationAbort(sourceOperation(source)?.signal, () => controller.abort());
 
     try {
       const headers = buildRequestHeaders(source);
@@ -533,15 +537,8 @@ class TvBoxHttpClient {
         );
       }
 
-      const declaredLength = Number(response.headers.get('content-length') ?? 0);
-      if (declaredLength > MAX_RESPONSE_SIZE) {
-        throw new TvBoxHttpAdapterError('影视源响应超过 12 MB，已停止读取。', response.status, url.toString());
-      }
-
-      const text = await response.text();
-      if (text.length > MAX_RESPONSE_SIZE) {
-        throw new TvBoxHttpAdapterError('影视源响应超过 12 MB，已停止解析。', response.status, url.toString());
-      }
+      const text = await readBoundedSourceText(response, MAX_RESPONSE_SIZE, '影视源响应超过 12 MB，已停止读取。');
+      checkSourceOperation(source);
 
       try {
         const payload = parseHttpPayload(source, text);
@@ -568,6 +565,7 @@ class TvBoxHttpClient {
       );
     } finally {
       clearTimeout(timeout);
+      detach();
     }
   }
 }

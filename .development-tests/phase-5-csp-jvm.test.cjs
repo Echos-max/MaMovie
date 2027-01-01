@@ -74,7 +74,7 @@ async function main() {
   await assert.rejects(cspAdapter.getDetail({ ...source, csp_route: 'gateway' }, savedItem), /重新打开影片/);
 
   const { pluginTarget, pluginState, inspectCspPlugin, enableCspPlugin, matchingBindings, revokeCspPlugin,
-    prepareCspPlugins,
+    prepareCspPlugins, cspPreparationState,
     asCspSource }=require('../src/services/source-adapters/csp-jvm-plugins.ts');
   const pins=new Set();
   const entry='com.github.catvod.spider.CatalogFixture';
@@ -85,7 +85,7 @@ async function main() {
     inspectPlugin:async(url,md5)=>{
       inspectCount++;
       assert.equal(url,'https://example.test/plugins/catalog.dex');
-      assert.equal(md5,'');
+      assert.ok(md5 === '' || md5 === 'd9a7b9f8074eb7fac55ac64a5f045227');
       return JSON.stringify({format:'DEX',size:1000,sha256:digest,classes:[entry]});
     },
     trustedPluginFingerprint:binding=>pins.has(binding)?digest:'',
@@ -102,7 +102,21 @@ async function main() {
       return JSON.stringify(results[operation]);
     },
   };
+  const incompleteBridge = {...fullModule, invokeTrustedPlugin: undefined};
+  setCspJvmModuleLoader(() => incompleteBridge);
+  assert.equal(cspAdapter.getCapabilities(source).catalog.status, 'pending');
+  assert.match(cspAdapter.getCapabilities(source).catalog.reason, /缺少执行订阅插件所需的接口/);
+  assert.equal((await prepareCspPlugins([source])).skipped, 1);
+  assert.equal(inspectCount, 0);
   setCspJvmModuleLoader(()=>fullModule);
+  const zipBound = {...source,raw_json: JSON.stringify({
+    ...JSON.parse(source.raw_json),
+    marcoPackageExtFiles: {'https://local-spider.invalid/__ext__/entry.json': 1},
+  })};
+  assert.equal(cspAdapter.getCapabilities(zipBound).catalog.status, 'pending');
+  assert.match(cspAdapter.getCapabilities(zipBound).catalog.reason, /ZIP 附件需要新版/);
+  assert.equal((await prepareCspPlugins([zipBound, {...source,csp_route:'gateway'}, {...source,csp_route:'builtin'}])).skipped, 3);
+  assert.equal(inspectCount, 0);
   assert.equal(pluginState(source),undefined);
   const report=await inspectCspPlugin(source);
   assert.equal(invoked,0);
@@ -126,7 +140,7 @@ async function main() {
   const md5 = 'd9a7b9f8074eb7fac55ac64a5f045227';
   const localSites = parseTvBoxConfig({
     spider: './jar/plugin.jpg;md5;' + md5,
-    sites: ['AppV7Dsx', 'AppV7Fz'].map(config => ({
+    sites: ['AppV7Dsx', 'AppV7Fz', 'AppV7Zjdr', 'AppV7Xyz', 'AppV7Mtq', 'AppV7Xhr'].map(config => ({
       key: config, api: 'csp_WexAppV7Guard', type: 3, ext: { config, proxyImg: false },
     })),
   }).sites.map((site, i) => ({
@@ -145,15 +159,24 @@ async function main() {
   const inspected = await inspectCspPlugin(localSites[0],file);
   const otherJar = { ...localSites[0], id:20, raw_json:JSON.stringify({jar:'./jar/other.jpg;md5;' + md5}) };
   const localBindings = matchingBindings(localSites[0],[...localSites,otherJar],inspected).map(value => JSON.parse(value));
-  assert.deepEqual(localBindings.map(binding => JSON.parse(binding.config).config), ['AppV7Dsx','AppV7Fz']);
+  assert.deepEqual(localBindings.map(binding => JSON.parse(binding.config).config), ['AppV7Dsx', 'AppV7Fz', 'AppV7Zjdr', 'AppV7Xyz', 'AppV7Mtq', 'AppV7Xhr']);
   assert.equal(pluginTarget({...localSites[0],raw_json:'{"jar":"./jar/plugin.jpg;md5;invalid"}'}),undefined);
+  for (const reply of ['{', JSON.stringify({ ...inspected, size: 0 }), JSON.stringify({ ...inspected, classes: [null] })]) {
+    setCspJvmModuleLoader(() => ({ inspectPlugin: async () => reply }));
+    await assert.rejects(inspectCspPlugin(localSites[0], file), /无效的插件检查结果/);
+  }
 
   pins.clear();
   invoked=0;
   inspectCount=0;
   setCspJvmModuleLoader(()=>fullModule);
-  assert.equal(cspAdapter.getCapabilities(source).catalog.status,'supported');
-  const automaticCatalog=await cspAdapter.getCatalog(source,{categoryId:'test',page:1,filters:{}});
+  assert.equal(cspAdapter.getCapabilities(source).catalog.status,'pending');
+  assert.match(cspAdapter.getCapabilities(source).catalog.reason,/手动信任/);
+  assert.equal((await prepareCspPlugins([source])).skipped,1);
+  assert.equal(inspectCount,0);
+  const autoSource = {...source,raw_json: JSON.stringify({...JSON.parse(source.raw_json),jar:'../plugins/catalog.dex;md5;'+md5})};
+  assert.equal(cspAdapter.getCapabilities(autoSource).catalog.status,'supported');
+  const automaticCatalog=await cspAdapter.getCatalog(autoSource,{categoryId:'test',page:1,filters:{}});
   assert.equal(automaticCatalog.items[0].id,'fixture');
   assert.equal(inspectCount,1);
   assert.equal(invoked,1);
@@ -161,21 +184,27 @@ async function main() {
   pins.clear();
   invoked=0;
   inspectCount=0;
-  const prepared=await prepareCspPlugins([source,{...source,id:2}]);
+  const prepared=await prepareCspPlugins([autoSource,{...autoSource,id:2}]);
   assert.deepEqual({enabled:prepared.enabled,skipped:prepared.skipped,failed:prepared.failed.length},{enabled:2,skipped:0,failed:0});
   assert.equal(inspectCount,1);
   assert.equal(invoked,0);
-  assert.equal(pluginState(source).origin,'device');
-  assert.equal(pluginState({...source,id:2}).origin,'device');
+  assert.equal(pluginState(autoSource).origin,'device');
+  assert.equal(pluginState({...autoSource,id:2}).origin,'device');
+  assert.equal(cspPreparationState(autoSource).phase,'ready');
   pins.clear();
   inspectCount=0;
-  const missing = {...source,id:3,api:'csp_MissingFixture'};
-  const mixed = await prepareCspPlugins([missing,source,{...source,id:2}]);
+  const missing = {...autoSource,id:3,api:'csp_MissingFixture'};
+  const mixed = await prepareCspPlugins([missing,autoSource,{...autoSource,id:2}]);
   assert.equal(inspectCount,1);
   assert.equal(mixed.enabled,2);
   assert.deepEqual(mixed.failed.map(failure=>failure.sourceId),[3]);
-  assert.equal(pluginState(source).origin,'device');
+  assert.equal(pluginState(autoSource).origin,'device');
   assert.equal(pluginState(missing),undefined);
+  assert.equal(cspPreparationState(missing).phase,'failed');
+  assert.match(cspAdapter.getCapabilities(missing).catalog.reason,/缺少此片源入口/);
+  const cooled=await prepareCspPlugins([missing]);
+  assert.equal(cooled.failed.length,1);
+  assert.equal(inspectCount,1);
   console.log('Bundled JVM CSP routing and CatVod response mapping passed.');
 }
 

@@ -12,10 +12,11 @@ import type {
   SourceCapability,
 } from '../types/source-adapter';
 import { getSourceAdapter } from './source-adapters';
+import { checkSourceOperation, sourceOperation, withSourceOperation } from './source-operation';
 import { getSourceRuntimeInfo } from './source-capabilities';
 import { effectiveScriptSource } from './script-extension-config';
 import { sourceParseServices } from './source-adapters/parse-services';
-import { resolveVodPage, vodWebProbeAvailable } from './source-adapters/vod-playback-resolver';
+import { resolveVodPage, vodWebProbeAvailable, VodWebInteractionRequired } from './source-adapters/vod-playback-resolver';
 
 export type SourceAdapterErrorCode =
   | 'ADAPTER_NOT_FOUND'
@@ -37,7 +38,9 @@ function requireAdapter(
   source: MovieSourceRecord,
   capability: SourceCapability,
 ) {
-  const runtime = getSourceRuntimeInfo(source);
+  checkSourceOperation(source);
+  const config = withSourceOperation(effectiveScriptSource(source), sourceOperation(source));
+  const runtime = getSourceRuntimeInfo(source, config);
   const adapter = getSourceAdapter(runtime.adapterId);
 
   if (!adapter) {
@@ -56,7 +59,7 @@ function requireAdapter(
     );
   }
 
-  return { adapter, config: effectiveScriptSource(source) };
+  return { adapter, config };
 }
 
 export async function getSourceCatalog(
@@ -104,6 +107,7 @@ export async function getSourceMovieDetail(
 export async function getSourcePlayback(
   source: MovieSourceRecord,
   episode: MovieEpisode,
+  options: { allowWebPage?: boolean } = {},
 ): Promise<PlaybackResult> {
   const { adapter, config } = requireAdapter(source, 'playback');
   if (!adapter.getPlayback) {
@@ -113,10 +117,16 @@ export async function getSourcePlayback(
     );
   }
   const playback = await adapter.getPlayback(config, episode);
+  checkSourceOperation(config);
   if (playback.kind === 'web-page') {
     const media = vodWebProbeAvailable() || sourceParseServices(config).length
-      ? await resolveVodPage(config, episode, playback.url) : undefined;
+      ? await resolveVodPage(config, episode, playback.url).catch(error => {
+        if (options.allowWebPage && typeof VodWebInteractionRequired === 'function' && error instanceof VodWebInteractionRequired) return undefined;
+        throw error;
+      }) : undefined;
+    checkSourceOperation(config);
     if (media) return media;
+    if (options.allowWebPage) return playback;
     throw new Error('该线路只提供网页，无法在应用内播放。');
   }
   return playback;

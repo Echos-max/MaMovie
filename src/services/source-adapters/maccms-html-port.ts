@@ -1,3 +1,5 @@
+import { sourceRequestBudget } from '../source-operation';
+import { readBoundedSourceText } from '../source-response';
 import { parse, type HTMLElement } from 'node-html-parser';
 import type { MovieEpisode, MovieFilterDefinition, MovieItem, MovieQuery } from '../../types/source-adapter';
 import type { MovieSourceRecord } from '../../types/subscription';
@@ -44,18 +46,16 @@ function sameSite(value: string | undefined, base: URL) {
   return url?.origin === base.origin ? url : null;
 }
 
-async function load(url: URL) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12000);
+async function load(url: URL, source: MovieSourceRecord) {
+  const { controller, dispose } = sourceRequestBudget(source, 12_000);
   try {
     const response = await fetch(url.href, { signal: controller.signal, headers: { Accept: 'text/html' } });
     if (!response.ok) throw new Error('影视网页 HTTP ' + response.status);
     if (response.url && !sameSite(response.url, url)) throw new Error('影视网页已跳转到另一个站点。');
-    const html = await response.text();
-    if (html.length > 2 * 1024 * 1024) throw new Error('影视网页超过 2 MB。');
+    const html = await readBoundedSourceText(response, 2 * 1024 * 1024, '影视网页超过 2 MB。');
     return parse(html);
   } finally {
-    clearTimeout(timeout);
+    dispose();
   }
 }
 
@@ -159,7 +159,7 @@ const pageOf = (query: MovieQuery) =>
 
 function makePort(base: URL, hideShortDrama = false): CspPortAdapter {
   async function readNavigation(source: MovieSourceRecord): Promise<Navigation> {
-    const doc = await load(base);
+    const doc = await load(base, source);
     const categories = new Map<string, string>();
     const shortTypes = new Set<string>();
     const shortShows = new Set<string>();
@@ -228,14 +228,14 @@ function makePort(base: URL, hideShortDrama = false): CspPortAdapter {
     getCategories,
     async getFilters(source, category) {
       const url = categoryUrl(await navigation(source), category);
-      return readFilters(await load(url), url, category);
+      return readFilters(await load(url, source), url, category);
     },
     async getCatalog(source, query) {
       const category = query.categoryId || (await getCategories(source))[0].id;
       const page = pageOf(query);
       const menu = await navigation(source);
       const url = categoryUrl(menu, category, page, query.filters);
-      const doc = await load(url);
+      const doc = await load(url, source);
       const items = readItems(source, doc, url);
       const next = categoryUrl(menu, category, page + 1, query.filters).pathname;
       const hasMore = items.length > 0 && doc.querySelectorAll('a[href]').some(link =>
@@ -252,7 +252,7 @@ function makePort(base: URL, hideShortDrama = false): CspPortAdapter {
       const url = page === 1 ? resolveSourceHttpUrl(path + '?wd=' + encodeURIComponent(keyword), base)
         : cache.get(JSON.stringify([keyword, page]));
       if (!url) throw new Error('请先加载前一页搜索结果。');
-      const doc = await load(url);
+      const doc = await load(url, source);
       const items = readItems(source, doc, url);
       const nextKey = JSON.stringify([keyword, page + 1]);
       const nextLink = doc.querySelectorAll('a[href]').find(link =>
@@ -275,7 +275,7 @@ function makePort(base: URL, hideShortDrama = false): CspPortAdapter {
       const path = linked && detailPath.exec(linked.pathname)?.[1] === item.id ? linked.pathname
         : (categoryCache.get(source)?.short ? '/detail/' : '/voddetail/') + item.id + '.html';
       const url = resolveSourceHttpUrl(path, base);
-      const doc = await load(url);
+      const doc = await load(url, source);
       const title = label(doc.querySelector('h1'));
       if (!title) throw new Error('影视网页没有返回影片详情。');
       const overview = label(doc.querySelector('.module-info-introduction-content, .vod_content, .sketch')) ||
@@ -290,11 +290,11 @@ function makePort(base: URL, hideShortDrama = false): CspPortAdapter {
         episodes: episodes.length ? episodes : embeddedPlaylist(doc.toString(),url.href),
       };
     },
-    async getPlayback(_, episode) {
-      if (/^mac-\d+-\d+$/.test(episode.id)) return legacyMacCms(base).getPlayback!(_,episode);
+    async getPlayback(source, episode) {
+      if (/^mac-\d+-\d+$/.test(episode.id)) return legacyMacCms(base).getPlayback!(source,episode);
       const page = sameSite(episode.url, base);
       if (!page || episodeIdentity(page.pathname)?.id !== episode.id) throw new Error('无效的 MacCMS 分集。');
-      const doc = await load(page);
+      const doc = await load(page, source);
       const media = pageMedia(doc, page.href);
       if (!media) throw new Error('该分集没有公布可在应用内播放的媒体地址。');
       return { url: media, headers: { Referer: page.href } };

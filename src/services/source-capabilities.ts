@@ -8,6 +8,7 @@ import type {
 } from '../types/source-adapter';
 import { getSourceAdapter } from './source-adapters';
 import { effectiveScriptSource } from './script-extension-config';
+import { activePacks, hasUnavailableCatPawPack } from './adapter-packs';
 
 function createState(
   status: SourceCapabilityState['status'],
@@ -175,8 +176,8 @@ function reconcileAdapterCapabilities(
  */
 export function getSourceRuntimeInfo(
   record: MovieSourceRecord,
+  source = effectiveScriptSource(record),
 ): SourceRuntimeInfo {
-  const source = effectiveScriptSource(record);
   const adapterId = resolveAdapterId(source);
   const adapter = getSourceAdapter(adapterId);
   let capabilities: SourceCapabilities;
@@ -204,6 +205,12 @@ export function getSourceRuntimeInfo(
         `读取适配器能力失败：${message}`,
       );
     }
+  }
+
+  if (source.api_kind === 'csp-plugin' && !source.csp_route && !source.adapter_pack_name &&
+      capabilities.catalog.status !== 'supported' &&
+      hasUnavailableCatPawPack(record, activePacks())) {
+    capabilities = createUnavailableCapabilities('pending', '扩展包已匹配此片源，需要安装包含 CatPawOpen Node 运行时的版本。');
   }
 
   return {

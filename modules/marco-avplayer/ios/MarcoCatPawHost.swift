@@ -47,7 +47,12 @@ actor MarcoCatPawHost {
     request.httpBody = try JSONSerialization.data(withJSONObject: requestBody)
     request.timeoutInterval = 29
     let (data, response) = try await requestSource(request, runtime: runtime)
-    guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 8 * 1024 * 1024,
+    let http = response as? HTTPURLResponse
+    if let header = http?.value(forHTTPHeaderField: "X-Marco-Upstream-Status"),
+       let upstreamStatus = Int(header), (400...599).contains(upstreamStatus) {
+      throw Self.failure("CatPawOpen ???????HTTP \(upstreamStatus)??")
+    }
+    guard http?.statusCode == 200, data.count <= 8 * 1024 * 1024,
           let result = String(data: data, encoding: .utf8) else {
       throw Self.failure("CatPawOpen 源没有返回有效的点播数据。")
     }
@@ -103,7 +108,11 @@ actor MarcoCatPawHost {
         let validation = key + "\n" + revision
         if verifiedRevisions.contains(validation) { return file }
         let data = try Data(contentsOf: file, options: .mappedIfSafe)
-        guard data.count <= 16 * 1024 * 1024, Self.revision(data, scope: key) == revision else {
+        let configURL = Self.configFile(for: file)
+        let config = FileManager.default.fileExists(atPath: configURL.path)
+          ? try Data(contentsOf: configURL, options: .mappedIfSafe) : nil
+        guard data.count <= 16 * 1024 * 1024, (config?.count ?? 0) <= 1024 * 1024,
+              Self.revision(data, config: config, scope: key) == revision else {
           throw Self.failure("CatPawOpen 缓存与订阅版本不一致，请刷新订阅。")
         }
         if verifiedRevisions.count >= 128 { verifiedRevisions.removeAll(keepingCapacity: true) }
@@ -153,16 +162,42 @@ actor MarcoCatPawHost {
     }
     let directory = bundleDirectory
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    let file = directory.appendingPathComponent(Self.revision(data, scope: scope) + ".cjs")
+    let config = try await downloadCompanion(for: script)
+    let file = directory.appendingPathComponent(Self.revision(data, config: config, scope: scope) + ".cjs")
+    if let config, !FileManager.default.fileExists(atPath: file.path) {
+      try config.write(to: Self.configFile(for: file), options: .atomic)
+    }
     if !FileManager.default.fileExists(atPath: file.path) { try data.write(to: file, options: .atomic) }
     return file
   }
 
+  private func downloadCompanion(for script: URL) async throws -> Data? {
+    guard var components = URLComponents(url: script, resolvingAgainstBaseURL: false),
+          components.percentEncodedPath.lowercased().hasSuffix(".js") else { return nil }
+    components.percentEncodedPath.removeLast(3)
+    components.percentEncodedPath += ".config.js"
+    guard let url = components.url else { return nil }
+    return try await downloadFile(url, limit: 1024 * 1024, optional: true)
+  }
+
+  private static func configFile(for script: URL) -> URL {
+    script.deletingPathExtension().appendingPathExtension("config.cjs")
+  }
+
   private func download(_ url: URL, limit: Int) async throws -> Data {
+    guard let data = try await downloadFile(url, limit: limit, optional: false) else {
+      throw Self.failure("CatPawOpen ??????")
+    }
+    return data
+  }
+
+  private func downloadFile(_ url: URL, limit: Int, optional: Bool) async throws -> Data? {
     let (temporary, response) = try await session.download(from: url)
     defer { try? FileManager.default.removeItem(at: temporary) }
+    let status = (response as? HTTPURLResponse)?.statusCode
+    if optional, status == 404 || status == 410 || status == 204 { return nil }
     let size = try temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-    guard (response as? HTTPURLResponse)?.statusCode == 200, size > 0, size <= limit else {
+    guard status == 200, size > 0, size <= limit else {
       throw Self.failure("CatPawOpen 文件下载失败或超过大小限制。")
     }
     return try Data(contentsOf: temporary, options: .mappedIfSafe)
@@ -222,11 +257,17 @@ actor MarcoCatPawHost {
     bytes.map { String(format: "%02x", $0) }.joined()
   }
 
-  private static func revision(_ data: Data, scope: String) -> String {
+  private static func revision(_ data: Data, config: Data?, scope: String) -> String {
     var digest = SHA256()
     digest.update(data: Data(scope.utf8))
     digest.update(data: Data([0]))
-    digest.update(data: data)
+    if let config {
+      digest.update(data: Data([0]))
+      digest.update(data: Data(SHA256.hash(data: data)))
+      digest.update(data: Data(SHA256.hash(data: config)))
+    } else {
+      digest.update(data: data)
+    }
     return hex(digest.finalize())
   }
 

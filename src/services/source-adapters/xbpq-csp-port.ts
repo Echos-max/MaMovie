@@ -165,7 +165,7 @@ const xbpq: CspPortAdapter = {
     const {rule,base}=await config(source);
     const menu=classes(rule);
     if (menu.length) return menu;
-    const reply=await fetchText(base,headers(source,rule));
+    const reply=await fetchText(base,headers(source,rule),undefined,source);
     return nav(reply.body,reply.url);
   },
   async getFilters(source,id) {
@@ -182,7 +182,7 @@ const xbpq: CspPortAdapter = {
     const home = !query.categoryId && !query.categoryKey && page===1 && !!str(rule['主页url'] || rule['主页URL']);
     const pg = String(biu && str(rule.qishiye) === '0' ? page - 1 : page);
     const url = home ? base : format(template,{...query.filters,cateId:id,catePg:pg,pg},base);
-    const reply=await fetchText(url,mediaHeaders(source,rule,base,url,base));
+    const reply=await fetchText(url,mediaHeaders(source,rule,base,url,base),undefined,source);
     const list=items(source,reply.body,reply.url,biu && home ? biuRule(rule,'home') : rule);
     return {items:list,page,hasMore:list.length>0 && /\{(?:catePg|pg)\}/.test(template)};
   },
@@ -193,14 +193,14 @@ const xbpq: CspPortAdapter = {
     if (!template || !query.keyword?.trim()) throw new Error('XBPQ 规则缺少搜索url或搜索词。');
     const search = searchTemplate(template, value => value.replace(/\{(wd|pg|catePg)\}/g, (_,key) =>
       key === 'wd' ? encodeURIComponent(query.keyword!.trim()) : String(page)), base);
-    const reply=await fetchText(search.url,mediaHeaders(source,rule,base,search.url,base),search.form);
+    const reply=await fetchText(search.url,mediaHeaders(source,rule,base,search.url,base),search.form,source);
     const list=items(source,reply.body,reply.url,isBiu(source.api) ? biuRule(rule,'search') : rule,true);
     return {items:list,page,hasMore:list.length>0 && /\{(?:catePg|pg)\}/.test(template)};
   },
   async getDetail(source,item):Promise<MovieDetail> {
     const {rule,base}=await config(source);
     const url = address(item.detailUrl||item.id,base);
-    const reply=await fetchText(url,mediaHeaders(source,rule,base,url,base));
+    const reply=await fetchText(url,mediaHeaders(source,rule,base,url,base),undefined,source);
     const doc=parse(reply.body);
     const overview=clean(extract(reply.body,str(rule['简介'])) || doc.querySelector('.module-info-introduction-content,.vod_content,.stui-content__desc')?.text || '') || null;
     const field = (key: string) => clean(extract(reply.body,str(rule[key])));
@@ -213,7 +213,7 @@ const xbpq: CspPortAdapter = {
     const {rule,base}=await config(source);
     const url=address(episode.url,base);
     if (direct(url)) return {url,headers:mediaHeaders(source,rule,base,url,base)};
-    const reply=await fetchText(url,mediaHeaders(source,rule,base,url,base));
+    const reply=await fetchText(url,mediaHeaders(source,rule,base,url,base),undefined,source);
     const extracted=safeAddress(extract(reply.body,str(rule['跳转播放链接'])),reply.url);
     const candidate=extracted && direct(extracted) ? extracted : pageMedia(reply.body,reply.url);
     if (candidate) return { url:candidate, headers: mediaHeaders(source,rule,base,candidate,reply.url) };

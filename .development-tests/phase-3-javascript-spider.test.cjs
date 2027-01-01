@@ -259,6 +259,32 @@ export default class ModuleSpider {
   const mixedDetail = await javascriptSpiderAdapter.getDetail(hybrid,mixed.items[0]);
   assert.equal(mixedDetail.title,'详情');
   assert.equal((await javascriptSpiderAdapter.getPlayback(hybrid,mixedDetail.episodes[0])).url,'https://cdn.example.test/v.m3u8');
+  const playerAlias = { ...hybrid, id: 88, local_script_text: hybrid.local_script_text.replace('play(flag,id)', 'player(flag,id)') };
+  assert.equal((await javascriptSpiderAdapter.getPlayback(playerAlias,mixedDetail.episodes[0])).url,'https://cdn.example.test/v.m3u8');
+  const zip = { ...source(89), api: 'https://local-spider.invalid/root/entry.cjs',
+    local_script_text: "const helper = require('./sub/helper'); module.exports = { home() { return { class: [{ type_id: 'zip', type_name: helper.title }] }; } };",
+    local_script_files: {
+      'root/sub/helper.js': "module.exports = require('kit');",
+      'root/node_modules/kit/package.json': '{"exports":{".":{"require":"./lib/start.cjs"}},"main":"./unused.js"}',
+      'root/node_modules/kit/lib/start.cjs': "module.exports = JSON.parse(require('node:fs').readFileSync('../../../settings.json', 'utf8'));",
+      'root/settings.json': '{"title":"本地依赖"}',
+    },
+  };
+  assert.equal((await javascriptSpiderAdapter.getCategories(zip))[0].name, '本地依赖');
+  const asyncZip = {...zip,id:92,local_script_text:"module.exports = { async home() { const fs = require('node:fs/promises'); const files = await fs.readdir(__dirname); const title = await fs.readFile('./' + files.find(name => name === 'name.txt'),'utf8'); if (!require.resolve('kit').endsWith('/lib/start.cjs')) throw Error('resolve'); return {class:[{type_id:'zip',type_name:title}]};} };",
+    local_script_files:{...zip.local_script_files,'root/name.txt':'ZIP text'}};
+  assert.equal((await javascriptSpiderAdapter.getCategories(asyncZip))[0].name,'ZIP text');
+  const extUrl = 'https://local-spider.invalid/__ext__/test.json';
+  const bundledExt = { ...zip, id: 91, ext_json: JSON.stringify(extUrl),
+    raw_json: JSON.stringify({ marcoPackageExt: { [extUrl]: '{"label":"附件"}' } }),
+    local_script_text: "module.exports = { async init(ext) { this.settings = await net.json(ext); }, home() { return { class: [{ type_id: 'zip', type_name: this.settings.label }] }; } };",
+  };
+  const beforeExt = nativeRequests.length;
+  assert.equal((await javascriptSpiderAdapter.getCategories(bundledExt))[0].name, '附件');
+  assert.equal(nativeRequests.length, beforeExt);
+  await assert.rejects(javascriptSpiderAdapter.getCategories({
+    ...zip, id: 90, local_script_files: {},
+  }), /ZIP dependency not found/);
   assert.equal(sessionsCreated, sessionsDisposed, 'each QuickJS session must be disposed');
   console.log('阶段 3 JavaScript Spider 适配测试通过，含复合导出与短方法优先级');
 }

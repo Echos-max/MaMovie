@@ -22,7 +22,6 @@ yarn-error.*
 example
 /ios
 /android
-/modules/marco-jvm/*.json
 /modules/marco-jvm/ios/Marco*
 /modules/marco-jvm/ios/vendor/
 /modules/marco-avplayer/ios/vendor/mpv/
@@ -41,15 +40,22 @@ example
 marco-ios-runtime-lab/
 .development-backups/
 .dependency-backup-*/
+/package-lock.json
 package-lock.json*.bak
+/.workbuddy/
 package.json*.bak
 
 # Keep the device archive small enough for reliable upload.
 /.development-tests/
-# Keep Python device slices. Omit simulator binaries and the root test/stdlib mirror,
-# which are not the xcframework slices linked into an iOS device build.
-/modules/marco-cpython/ios/vendor/Python.xcframework/lib/
-/modules/marco-cpython/ios/vendor/Python.xcframework/build/
-/modules/marco-cpython/ios/vendor/Python.xcframework/ios-arm64_x86_64-simulator/Python.framework/Python
-/modules/marco-cpython/ios/vendor/Python.xcframework/ios-arm64_x86_64-simulator/**/*.dylib
-/modules/marco-cpython/ios/vendor/Python.xcframework/ios-arm64_x86_64-simulator/**/*.so
+# Upload the complete pinned Python archive once; EAS pre-install expands it
+# before Expo autolinking. Never upload a partially stripped XCFramework.
+/modules/marco-cpython/ios/vendor/Python.xcframework/
+
+# Local-only metadata and audit exports: do not send to cloud builds.
+.git
+.idea
+.vscode
+.openidea
+.expo-export-check-*
+app.json*.bak
+app.json.backup

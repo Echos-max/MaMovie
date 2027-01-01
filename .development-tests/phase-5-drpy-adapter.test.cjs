@@ -218,6 +218,17 @@ var rule = {
   assert.equal((await drpyAdapter.getPlayback(direct,opaque)).url,'https://media.example.test/2.m3u8');
   assert.match(relative.url,/^https?:\/\/[^/]+\/media\/3\.mp4$/);
   assert.equal((await drpyAdapter.getPlayback(direct,episode)).url,'https://media.example.test/1.m3u8');
+  const zipped = { ...local, id:85, api:'https://local-spider.invalid/rules/show.js', local_engine_path:'engine/drpy.js',
+    local_engine_text:"globalThis.fixtureEngine = require('settings/labels').name;",
+    local_script_text:"var rule = {class_name: fixtureEngine + require('./labels.json').suffix, class_url: 'zip'};",
+    local_script_files: {
+      'node_modules/settings/package.json': '{"exports":{"./labels":{"require":"./labels.cjs"}}}',
+      'node_modules/settings/labels.cjs': "module.exports = {name: require('node:fs').readFileSync('./name.txt').trim()};",
+      'node_modules/settings/name.txt': 'ZIP\n',
+      'rules/labels.json': '{"suffix":"剧集"}',
+    },
+  };
+  assert.deepEqual(await drpyAdapter.getCategories(zipped), [{id:'zip',name:'ZIP剧集'}]);
 
   console.log('DRPY 适配器测试通过：引擎与 ext 独立下载、缓存、执行顺序、分类、目录、搜索、详情、剧集、播放、Header、ESM 边界及 Session 清理');
 }

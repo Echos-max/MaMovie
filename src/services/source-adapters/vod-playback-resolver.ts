@@ -1,3 +1,4 @@
+import { attachOperationAbort, checkSourceOperation, sourceOperation } from '../source-operation';
 import { parse } from 'node-html-parser';
 
 import type { MovieEpisode } from '../../types/source-adapter';
@@ -150,20 +151,23 @@ function sitePlaybackPrefix(source: MovieSourceRecord): string {
   } catch { return ''; }
 }
 
-async function within<T>(milliseconds: number, operation: (signal: AbortSignal) => Promise<T>) {
+async function within<T>(milliseconds: number, operation: (signal: AbortSignal) => Promise<T>, parent?: AbortSignal) {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<undefined>(resolve => { timer = setTimeout(resolve, milliseconds); });
+  let resolveAbort: (() => void) | undefined;
+  const deadline = new Promise<undefined>(resolve => { timer = setTimeout(resolve, milliseconds); resolveAbort = () => resolve(undefined); });
+  const detach = attachOperationAbort(parent, () => { controller.abort(); resolveAbort?.(); });
   try {
     return await Promise.race([operation(controller.signal).catch(() => undefined), deadline]);
   } finally {
     clearTimeout(timer);
+    detach();
     controller.abort();
   }
 }
 
 async function tryWebProbe(
-  targets: { url: URL; headers: Record<string, string> }[], page: URL, settings: PlaybackRules, detect: boolean,
+  targets: { url: URL; headers: Record<string, string> }[], page: URL, settings: PlaybackRules, detect: boolean, parent?: AbortSignal,
 ): Promise<ResolvedMedia | undefined> {
   const probe = webProbe;
   if (!probe || !targets.length) return;
@@ -180,7 +184,7 @@ async function tryWebProbe(
       throw new Error('网页未加载可播放媒体。');
     };
     return Promise.any(Array.from({ length: Math.min(targets.length, 2) }, worker));
-  });
+  }, parent);
 }
 
 async function readNativeMedia(
@@ -203,6 +207,9 @@ export async function resolveVodPage(
   source: MovieSourceRecord, episode: MovieEpisode, address: string, parser = '', requestHeaders?: unknown, detect = false,
 ): Promise<ResolvedMedia | undefined> {
   if (!address) return;
+  checkSourceOperation(source);
+  const parent = sourceOperation(source)?.signal;
+  function budget<T>(ms: number, work: (signal: AbortSignal) => Promise<T>) { checkSourceOperation(source); return within(ms, work, parent); }
   const { services, adHosts, rules } = sourcePlaybackSettings(source);
   const settings = { adHosts, rules };
   const pageHeaders = webPageHeaders(requestHeaders);
@@ -218,12 +225,12 @@ export async function resolveVodPage(
     : explicit ? [explicit] : !parser ? selectServices(services, 1, flag) : [];
 
   if (!parser) {
-    const declared = await within(2_500, signal => readPageMedia(page, signal, { ...settings, headers: pageHeaders }));
+    const declared = await budget(2_500, signal => readPageMedia(page, signal, { ...settings, headers: pageHeaders }));
     if (declared) return declared;
   }
 
   const eligible = candidates.filter(service => service.type === 0 || service.type === 1).slice(0, 24);
-  const resolved = eligible.length ? await within(5_000, signal => {
+  const resolved = eligible.length ? await budget(5_000, signal => {
     let next = 0;
     const worker = async () => {
       while (!signal.aborted && next < eligible.length) {
@@ -247,7 +254,7 @@ export async function resolveVodPage(
     try { return [{ url: appendPage(service, page), headers: webPageHeaders(service.headers) }]; } catch { return []; }
   });
   if (!parser && webTargets.length) {
-    const declared = await within(2_500, signal => Promise.any(webTargets.map(async target => {
+    const declared = await budget(2_500, signal => Promise.any(webTargets.map(async target => {
       const result = await readPageMedia(target.url, signal, { ...settings, headers: target.headers });
       if (result) return result;
       throw new Error('网页解析服务未声明可播放媒体。');
@@ -255,7 +262,9 @@ export async function resolveVodPage(
     if (declared) return declared;
   }
   if (!parser) webTargets.unshift({ url: page, headers: pageHeaders });
-  const detected = await tryWebProbe(webTargets, page, settings, detect);
+  checkSourceOperation(source);
+  const detected = await tryWebProbe(webTargets, page, settings, detect, parent);
+  checkSourceOperation(source);
   if (detected) return detected;
   const probe = interactiveProbe;
   const target = webTargets.find(({ url }) => !isPlaybackAd(url, settings.adHosts) && playbackRuleDecision(url, settings.rules) !== 'exclude');

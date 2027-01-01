@@ -20,6 +20,29 @@ Module._load = function (request, parent, isMain) {
 
 async function main() {
   const parser = require(path.join(root, 'src/services/subscription-parser.ts'));
+  const zip = Buffer.from('UEsDBBQAAAAIAOBOIV5Uv/pCRQAAAEcAAAALAAAAY29uZmlnLmpzb24VykEKgDAMBMC/7LkavOYr4qFgwKJiIItYS/8uznkaotACOjfsVqF4iw/3tSKB1Q06JWQvUGykh4rYk08/bKQF5Z996R9QSwECFAAUAAAACADgTiFeVL/6QkUAAABHAAAACwAAAAAAAAAAAAAAgAEAAAAAY29uZmlnLmpzb25QSwUGAAAAAAEAAQA5AAAAbgAAAAAA', 'base64');
+  assert.equal(parser.parseLocalTvBoxConfig(zip).sites[0].siteKey, 'zip-vod');
+  const zipFetch = global.fetch;
+  try {
+    global.fetch = async () => new Response(zip, {status: 200, headers: {'Content-Type':'application/zip'}});
+    const remote = await parser.fetchAndParseTvBoxConfig('https://config.example.test/test.zip');
+    assert.equal(remote.sites[0].siteKey, 'zip-vod');
+    assert.equal(remote.configOriginUrl, 'https://config.example.test/test.zip');
+  } finally { global.fetch = zipFetch; }
+  assert.throws(() => parser.parseLocalTvBoxConfig(zip.subarray(0, -1)), /ZIP/);
+  const corruptZip = Buffer.from(zip);
+  corruptZip[110 + 16] ^= 1;
+  assert.throws(() => parser.parseLocalTvBoxConfig(corruptZip), /ZIP/);
+  const extZip = Buffer.from('UEsDBBQAAAAIAHxSIV5a+fc0nQAAAPgAAAAPAAAAY2ZnL2NvbmZpZy5qc29uXY5NC4JAEIb/yjJn2T10CPaWBF3rEoFILDnSlungjLAi/vcYhQhvM+/HwzsBR0EGb4oJ3jiCN9APDTJkBgJF/R9M91t+vqiESVSyDpM4rVpJooaMhODNbs7MD9QiC1YbUh6beBpCv+grboIXd60GttQmsgaKxaDQC7vY1p2twmI/RYi9c5jChxq0giyujnqt/QPRdX/kBOX8v7Gcv1BLAwQUAAAACAB8UiFeS5WGADkAAAA6AAAAEAAAAGNmZy9leHQvc2l0ZS50eHSrVsrILy5RslLKKCkpKLbS10+tSMwtyEnVK0ktLtFX0lHKzEvLV7JS0tMvSCwqKdYHcfVSEkuUagFQSwMEFAAAAAgAfFIhXhR2f4gRAAAADwAAABYAAABjZmcvZXh0L3BhcnRzL2luZm8uZGF0K0mtKFFILClJTM7ITc0rAQBQSwECFAAUAAAACAB8UiFeWvn3NJ0AAAD4AAAADwAAAAAAAAAAAAAAgAEAAAAAY2ZnL2NvbmZpZy5qc29uUEsBAhQAFAAAAAgAfFIhXkuVhgA5AAAAOgAAABAAAAAAAAAAAAAAAIABygAAAGNmZy9leHQvc2l0ZS50eHRQSwECFAAUAAAACAB8UiFeFHZ/iBEAAAAPAAAAFgAAAAAAAAAAAAAAgAExAQAAY2ZnL2V4dC9wYXJ0cy9pbmZvLmRhdFBLBQYAAAAAAwADAL8AAAB2AQAAAAA=', 'base64');
+  const [rule, nested] = parser.parseLocalTvBoxConfig(extZip).sites;
+  const { loadRule } = require('../src/services/source-adapters/rule-request.ts');
+  const extSource = { ...rule, ext_json: JSON.stringify(rule.ext), raw_json: JSON.stringify({ marcoPackageExt: rule.packagedExt }) };
+  const attached = await loadRule(extSource);
+  assert.equal(attached.rule.host, 'https://example.test/');
+  assert.equal(rule.packagedExt[attached.rule.info], 'text attachment');
+  assert.equal(nested.ext.json, rule.ext);
+  assert.deepEqual(nested.ext.list, [attached.rule.info, 'https://example.test/file.txt', 'AppV7Dsx']);
+  assert.equal(nested.packagedExt[nested.ext.list[0]], 'text attachment');
   const { SubscriptionDepot } = require('../src/services/subscription-depot.ts');
   assert.throws(() => parser.parseLocalTvBoxConfig(Buffer.from('{"configOriginUrl":"https://feed.test/list/root.json","storeHouse":[\n' +
     '// A valid TVBox multi-depot line\n{"sourceName":"a","sourceUrl":"../config.json#one"},' +

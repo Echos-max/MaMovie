@@ -3,6 +3,9 @@ import { parse, type HTMLElement } from 'node-html-parser';
 import type { MovieSourceRecord } from '../../types/subscription';
 import { resolveSourceHttpUrl } from '../source-http-url';
 import { parseConfigJson } from '../config-json';
+import { readZipExt } from './zip-ext';
+import { attachOperationAbort, checkSourceOperation, operationTimeout, sourceOperation } from '../source-operation';
+import { readBoundedSourceText } from '../source-response';
 
 export type Rule = Record<string, unknown>;
 export const record = (v: unknown): Rule => v && typeof v === 'object' && !Array.isArray(v) ? v as Rule : {};
@@ -44,22 +47,23 @@ export function headers(source: MovieSourceRecord, rule: Rule = {}, referer?: st
   if (referer) result.Referer = referer;
   return result;
 }
-export async function fetchText(url: string, requestHeaders: Record<string,string>, form?: string) {
-  const controller = new AbortController(), timer = setTimeout(()=>controller.abort(),15000);
+export async function fetchText(url: string, requestHeaders: Record<string,string>, form?: string, source?: MovieSourceRecord) {
+  const controller = new AbortController();
+  const timer = setTimeout(()=>controller.abort(), source ? operationTimeout(source,15000) : 15000);
+  const detach = attachOperationAbort(source && sourceOperation(source)?.signal, () => controller.abort());
   try {
     const response = await fetch(url, {
-      signal: controller.signal,
+      signal: controller.signal, credentials: 'omit',
+      ...(Object.keys(requestHeaders).some(name => /^(authorization|cookie|proxy-authorization|x-api-key|x-auth-token)$/i.test(name)) ? { redirect:'error' as const } : {}),
       ...(form === undefined ? { headers: requestHeaders } : {
         method:'POST', body:form, headers:{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8', ...requestHeaders},
       }),
     });
     if (!response.ok) throw new Error(`网页规则 HTTP ${response.status}`);
-    const size = Number(response.headers?.get('content-length') || 0);
-    if (size > maxSize) throw new Error('网页规则 响应超过限制。');
-    const body = await response.text();
-    if (body.length > maxSize) throw new Error('网页规则 响应超过限制。');
+    const body = await readBoundedSourceText(response,maxSize,'网页规则 响应超过限制。');
+    if (source) checkSourceOperation(source);
     return {body,url:response.url || url};
-  } finally {clearTimeout(timer);}
+  } finally {clearTimeout(timer);detach();}
 }
 export function parseRule(value: string): Rule {
   const parsed = record(parseConfigJson(value.replace(/^\uFEFF/,'')));
@@ -72,8 +76,10 @@ export async function loadRule(source: MovieSourceRecord) {
   const origin = source.subscription_config_origin_url || undefined;
   if (typeof ext !== 'string') return { rule: record(ext), origin };
   const text = ext.trim();
+  const attached = readZipExt(source, text);
+  if (attached !== undefined) return { rule: parseRule(attached), origin };
   if (text.startsWith('{')) return { rule: parseRule(text), origin };
-  const reply = await fetchText(address(text, origin), headers(source));
+  const reply = await fetchText(address(text, origin), headers(source), undefined, source);
   return { rule: parseRule(reply.body), origin: reply.url };
 }
 

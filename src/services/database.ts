@@ -61,6 +61,20 @@ async function createDatabase(): Promise<Database> {
     CREATE INDEX IF NOT EXISTS idx_movie_sources_api_kind
     ON movie_sources(api_kind);
 
+    CREATE TABLE IF NOT EXISTS subscription_archives (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      subscription_id INTEGER NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+      bytes BLOB NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_subscription_archives_subscription
+    ON subscription_archives(subscription_id);
+
+    CREATE TABLE IF NOT EXISTS subscription_script_bundles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      subscription_id INTEGER NOT NULL UNIQUE REFERENCES subscriptions(id) ON DELETE CASCADE,
+      files_json TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS source_verification (
       source_id INTEGER PRIMARY KEY REFERENCES movie_sources(id) ON DELETE CASCADE,
       revision TEXT NOT NULL,
@@ -359,13 +373,11 @@ export async function saveWatchProgress(
 ): Promise<void> {
   const database = await getDatabase();
 
-  const currentTime = Number.isFinite(input.currentTime)
-    ? Math.max(0, input.currentTime)
-    : 0;
-
-  const duration = Number.isFinite(input.duration)
-    ? Math.max(0, input.duration)
-    : 0;
+  // Ignore a failed native timing sample rather than erasing a valid resume point.
+  if (!Number.isFinite(input.currentTime) && !input.completed) return;
+  const duration = Number.isFinite(input.duration) ? Math.max(0, input.duration) : 0;
+  const position = Number.isFinite(input.currentTime) ? Math.max(0, input.currentTime) : duration;
+  const currentTime = duration > 0 ? Math.min(position, duration) : position;
 
   const completed = Boolean(input.completed)
     || (duration > 0 && currentTime >= duration * 0.95);
@@ -391,8 +403,8 @@ export async function saveWatchProgress(
     DO UPDATE SET
       movie_title = excluded.movie_title,
       detail_url = COALESCE(excluded.detail_url, watch_history.detail_url),
-      poster_url = excluded.poster_url,
-      year = excluded.year,
+      poster_url = COALESCE(excluded.poster_url, watch_history.poster_url),
+      year = COALESCE(excluded.year, watch_history.year),
       episode_name = excluded.episode_name,
       line_id = excluded.line_id,
       line_name = excluded.line_name,
@@ -421,7 +433,7 @@ export async function getContinueWatching(
   limit = 30,
 ): Promise<WatchHistoryRecord[]> {
   const database = await getDatabase();
-  const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+  const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(100, Math.floor(limit))) : 30;
 
   return database.getAllAsync<WatchHistoryRecord>(
     `SELECT history.*

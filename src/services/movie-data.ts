@@ -7,6 +7,8 @@ import type {
   MovieFilterDefinition,
 } from '../types/source-adapter';
 import type { MovieSourceRecord } from '../types/subscription';
+import { describeCheckError } from './source-check';
+import { withSourceOperation } from './source-operation';
 import {
   getSourceCatalog,
   getSourceCategories,
@@ -66,10 +68,7 @@ async function loadSourceSection(
       items: [],
       page: query.page ?? 1,
       hasMore: false,
-      error:
-        error instanceof Error
-          ? error.message
-          : '影视源请求失败。',
+      error: describeCheckError(error),
     };
   }
 }
@@ -94,6 +93,8 @@ async function loadSections(
   const entries = available.filter(({ source }) => options.includeSource?.(source) !== false);
 
   const sections = new Array<MovieSourceSection>(entries.length);
+  const controller = new AbortController();
+  const cancel = options.active ? setInterval(() => { if (!options.active?.()) controller.abort(); }, 50) : undefined;
   let cursor = 0;
   let nextUpdate = 0;
   let progressTimer: ReturnType<typeof setTimeout> | undefined;
@@ -107,7 +108,8 @@ async function loadSections(
   async function worker() {
     while (cursor < entries.length && options.active?.() !== false) {
       const index = cursor++;
-      sections[index] = await loadSourceSection(entries[index].source, query, loader);
+      sections[index] = await loadSourceSection(withSourceOperation(entries[index].source, { signal: controller.signal }), query, loader);
+      sections[index].source = entries[index].source;
       if (options.onSection && options.active?.() !== false) await options.onSection(sections[index]);
       if (options.onProgress && sections[index].items.length && options.active?.() !== false && !progressTimer) {
         const delay = nextUpdate - Date.now();
@@ -120,6 +122,8 @@ async function loadSections(
     await Promise.all(Array.from({ length: Math.min(6, entries.length) }, worker));
   } finally {
     if (progressTimer) clearTimeout(progressTimer);
+    if (cancel !== undefined) clearInterval(cancel);
+    controller.abort();
   }
   return sections.filter(Boolean);
 }

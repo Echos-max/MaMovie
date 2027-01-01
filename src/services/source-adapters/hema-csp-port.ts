@@ -1,3 +1,5 @@
+import { sourceRequestBudget } from '../source-operation';
+import { readBoundedSourceText } from '../source-response';
 import { parse } from 'node-html-parser';
 import type { MovieCategory, MovieEpisode, MovieItem } from '../../types/source-adapter';
 import type { MovieSourceRecord } from '../../types/subscription';
@@ -38,27 +40,24 @@ function httpsUrl(value: unknown): URL | null {
   }
 }
 
-async function fetchProps(path: string): Promise<Row> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12_000);
+async function fetchProps(path: string, source: MovieSourceRecord): Promise<Row> {
+  const { controller, dispose } = sourceRequestBudget(source, 12_000);
   try {
     const response = await fetch(new URL(path, origin).href, { signal: controller.signal });
     if (!response.ok) throw new Error(`河马剧场 HTTP ${response.status}`);
     if (response.url && new URL(response.url).origin !== origin) throw new Error('河马剧场页面跳转到了其他域名。');
-    const html = await response.text();
-    if (html.length > 2 * 1024 * 1024) throw new Error('河马剧场页面超过大小限制。');
+    const html = await readBoundedSourceText(response, 2 * 1024 * 1024, '河马剧场页面超过大小限制。');
     const data = parse(html).querySelector('script#__NEXT_DATA__[type="application/json"]')?.text;
     if (!data) throw new Error('未找到河马剧场公开页面数据。');
     return row(row(row(JSON.parse(data)).props).pageProps);
   } finally {
-    clearTimeout(timeout);
+    dispose();
   }
 }
 
 /** The public search page posts to the site's own JSON API. */
-async function searchBooks(keyword: string, page: number): Promise<Row> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12_000);
+async function searchBooks(keyword: string, page: number, source: MovieSourceRecord): Promise<Row> {
+  const { controller, dispose } = sourceRequestBudget(source, 12_000);
   try {
     const response = await fetch(new URL('/seo/video/6007', origin).href, {
       method: 'POST',
@@ -74,13 +73,12 @@ async function searchBooks(keyword: string, page: number): Promise<Row> {
     });
     if (!response.ok) throw new Error(`河马剧场搜索 HTTP ${response.status}`);
     if (response.url && new URL(response.url).origin !== origin) throw new Error('河马剧场搜索跳转到了其他域名。');
-    const text = await response.text();
-    if (text.length > 2 * 1024 * 1024) throw new Error('河马剧场搜索响应超过大小限制。');
+    const text = await readBoundedSourceText(response, 2 * 1024 * 1024, '河马剧场搜索响应超过大小限制。');
     const payload = row(JSON.parse(text));
     if (Number(payload.retCode) !== 0) throw new Error('河马剧场搜索没有返回可用结果。');
     return row(payload.data);
   } finally {
-    clearTimeout(timeout);
+    dispose();
   }
 }
 
@@ -100,7 +98,7 @@ function bookItems(source: MovieSourceRecord, books: unknown): MovieItem[] {
 async function getCategories(source: MovieSourceRecord) {
   const cached = categoriesCache.get(source);
   if (cached) return cached;
-  const props = await fetchProps('/browse');
+  const props = await fetchProps('/browse', source);
   const categories = new Map<string, MovieCategory>();
   for (const group of rows(props.typeThreeList)) {
     const name = text(group.name);
@@ -129,7 +127,7 @@ export const hemaPort: CspPortAdapter = {
       throw new Error('无效的河马漫剧分类。');
     }
     const page = Math.max(1, Math.floor(query.page || 1));
-    const props = await fetchProps(page === 1 ? `/browse/${category}` : `/browse/${category}/${page}`);
+    const props = await fetchProps(page === 1 ? `/browse/${category}` : `/browse/${category}/${page}`, source);
     if (Number(props.page) !== page) throw new Error('河马剧场返回了错误的分页。');
     const items = bookItems(source, props.bookList);
     return { items, page, hasMore: items.length > 0 && page < Number(props.pages) };
@@ -138,7 +136,7 @@ export const hemaPort: CspPortAdapter = {
     const keyword = query.keyword?.trim();
     if (!keyword) throw new Error('请输入搜索关键词。');
     const page = Math.max(1, Math.floor(query.page || 1));
-    const data = await searchBooks(keyword, page);
+    const data = await searchBooks(keyword, page, source);
     const items = bookItems(source, data.bookList);
     const total = Number(data.totalSize);
     return {
@@ -146,9 +144,9 @@ export const hemaPort: CspPortAdapter = {
       hasMore: items.length > 0 && (Number.isFinite(total) ? page * 10 < total : Boolean(data.isMore)),
     };
   },
-  async getDetail(_, item) {
+  async getDetail(source, item) {
     if (!numericId(item.id)) throw new Error('无效的河马剧集 ID。');
-    const props = await fetchProps(`/drama/${item.id}`);
+    const props = await fetchProps(`/drama/${item.id}`, source);
     const book = row(props.bookInfoVo);
     if (numericId(book.bookId) !== item.id) throw new Error('河马剧集详情与请求不一致。');
     const chapters = rows(props.chapterList);
@@ -170,10 +168,10 @@ export const hemaPort: CspPortAdapter = {
       episodes: [...episodes.values()],
     };
   },
-  async getPlayback(_, episode) {
+  async getPlayback(source, episode) {
     const match = episodePath.exec(episode.url);
     if (!match || match[2] !== episode.id) throw new Error('无效的河马分集。');
-    const props = await fetchProps(episode.url);
+    const props = await fetchProps(episode.url, source);
     if (numericId(row(props.bookInfoVo).bookId) !== match[1]) throw new Error('河马播放页与请求不一致。');
     const chapter = rows(props.chapterList).find(item => numericId(item.chapterId) === match[2]);
     if (!chapter || !isFree(chapter)) throw new Error('此集未在河马官网免费开放。');

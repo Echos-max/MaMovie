@@ -11,8 +11,8 @@ const categories = [
 ];
 const supported = { status: 'supported' as const, reason: null };
 
-async function page(path: string) {
-  const reply = await fetchText(origin + path, { Accept: 'text/html' });
+async function page(path: string, source: import("../../types/subscription").MovieSourceRecord) {
+  const reply = await fetchText(origin + path, { Accept: 'text/html' }, undefined, source);
   if (new URL(reply.url).origin !== origin) throw new Error('韩小圈页面已跳转到其他站点。');
   return parse(reply.body);
 }
@@ -29,7 +29,7 @@ export const hanxiaoquanPort: CspPortAdapter = {
     if (!categories.some(item => item.id === category)) throw new Error('未知的韩小圈栏目。');
     const number = query.page || 1;
     if (number > 1) return { items: [], page: number, hasMore: false };
-    const doc = await page('/' + category);
+    const doc = await page('/' + category, source);
     const items = new Map<string, MovieItem>();
     for (const card of doc.querySelectorAll('article.series-thumb')) {
       const path = card.querySelector('a[href]')?.getAttribute('href') || '';
@@ -46,9 +46,9 @@ export const hanxiaoquanPort: CspPortAdapter = {
     if (!items.size) throw new Error('韩小圈未返回可识别的剧集片单。');
     return { items: [...items.values()], page: number, hasMore: false };
   },
-  async getDetail(_, item) {
+  async getDetail(source, item) {
     if (!/^[\w-]{1,128}$/.test(item.id)) throw new Error('无效的韩小圈剧集编号。');
-    const doc = await page('/hxqdramas/' + item.id);
+    const doc = await page('/hxqdramas/' + item.id, source);
     const title = doc.querySelector('h1.series-title')?.text.trim();
     if (!title) throw new Error('韩小圈未返回剧集详情。');
     const fields = new Map<string,string>();
