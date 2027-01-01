@@ -10,7 +10,20 @@ const read = n => fs.readFileSync(path.join(root,n),'utf8');
 const pkg = JSON.parse(read('package.json'));
 assert.match(pkg.packageManager, /^pnpm@\d+\.\d+\.\d+$/);
 assert.ok(!fs.existsSync(path.join(root,'package-lock.json')), 'Remove the stale active npm lockfile (keep a backup).');
-const lock = yaml.load(read('pnpm-lock.yaml')).importers['.'];
+// pnpm 12 can prepend a separate package-manager dependency document.
+// Select the unique app importer instead of treating metadata as app deps.
+const docs = yaml.loadAll(read('pnpm-lock.yaml')).filter(Boolean);
+const appDocs = docs.filter(doc => doc.importers?.['.']?.dependencies);
+assert.equal(appDocs.length, 1, 'Expected exactly one app dependency lockfile document');
+const lock = appDocs[0].importers['.'];
+for (const doc of docs) {
+  const manager = doc.importers?.['.']?.packageManagerDependencies?.pnpm;
+  if (manager) {
+    const version = pkg.packageManager.slice('pnpm@'.length);
+    assert.equal(manager.specifier, version, 'pnpm metadata specifier mismatch');
+    assert.equal(manager.version, version, 'pnpm metadata version mismatch');
+  }
+}
 for (const group of ['dependencies','devDependencies']) {
   const expected = pkg[group] || {};
   const actual = lock[group] || {};
